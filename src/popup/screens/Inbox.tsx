@@ -1,0 +1,89 @@
+import { ArrowLeft, Check, Inbox as InboxIcon, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { call } from '../api';
+import { Button } from '../components';
+import { useI18n } from '../i18n';
+import { isLockedError, normalizeInbox, shortAccountId } from '../logic';
+import type { InboxRow } from '../logic';
+
+export interface InboxProps {
+  onBack: () => void;
+  onCount: (n: number) => void;
+  onAccepted: () => void;
+  onLocked: () => void;
+}
+
+export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
+  const { tr } = useI18n();
+  const [rows, setRows] = useState<InboxRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const r = await call('shares.inbox', {});
+    if (!r.ok) {
+      setError(r.error);
+      if (isLockedError(r.error)) onLocked();
+      setRows((x) => x ?? []);
+      return;
+    }
+    const list = normalizeInbox(r.data.shares);
+    setError(null);
+    setRows(list);
+    onCount(list.length);
+  }, [onCount, onLocked]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const act = async (id: string, kind: 'accept' | 'dismiss') => {
+    setBusyId(id);
+    setNotice(null);
+    const r = kind === 'accept' ? await call('shares.accept', { id }) : await call('shares.dismiss', { id });
+    setBusyId(null);
+    let failMsg: string | null = null;
+    if (!r.ok) failMsg = r.error;
+    else if (!r.data.ok) failMsg = ('error' in r.data && typeof r.data.error === 'string' && r.data.error) ? r.data.error : tr('inbox.actionFailed');
+    if (failMsg !== null) {
+      setError(failMsg);
+      if (isLockedError(failMsg)) onLocked();
+      return;
+    }
+    setError(null);
+    if (kind === 'accept') { setNotice(tr('inbox.accepted')); onAccepted(); }
+    await load();
+  };
+
+  return (
+    <div className="screen">
+      <header className="bar">
+        <Button variant="ghost" size="sm" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" />{tr('common.back')}</Button>
+        <h1 className="detail-title">{tr('inbox.title')}</h1>
+      </header>
+      {error ? (
+        <p className="banner banner-error" role="alert">
+          {error} <Button size="sm" variant="ghost" onClick={() => { void load(); }}>{tr('common.retry')}</Button>
+        </p>
+      ) : null}
+      {notice ? <p className="banner" role="status">{notice}</p> : null}
+      <main className="scroll">
+        {rows === null ? <p className="empty" role="status">{tr('common.loading')}</p> : null}
+        {rows !== null && rows.length === 0 && !error ? <div className="empty"><InboxIcon size={28} className="empty-icon" aria-hidden="true" /><p>{tr('inbox.empty')}</p></div> : null}
+        {rows !== null && rows.length > 0 ? (
+          <ul className="card" aria-label={tr('inbox.title')}>
+            {rows.map((s) => (
+              <li key={s.id} className="share-row">
+                <div className="wrap">
+                  <strong>{s.title || tr('common.untitled')}</strong>
+                  <p className="muted small">{tr('inbox.from', { from: shortAccountId(s.from) })}</p>
+                </div>
+                <Button size="sm" variant="primary" disabled={busyId === s.id} onClick={() => { void act(s.id, 'accept'); }}><Check size={14} aria-hidden="true" />{tr('inbox.accept')}</Button>
+                <Button size="sm" variant="ghost" disabled={busyId === s.id} onClick={() => { void act(s.id, 'dismiss'); }}><X size={14} aria-hidden="true" />{tr('inbox.dismiss')}</Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </main>
+    </div>
+  );
+}

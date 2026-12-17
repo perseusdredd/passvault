@@ -1,0 +1,22 @@
+node_modules/
+.wxt/
+.output/
+dist/
+*.zip
+.env
+.env.*
+*.log
+.DS_Store
+stats.html
+# never commit real secrets or test vault dumps
+*.vault.json
+scratch/
+.output/
+dist-desktop/
+docs/AUTOPILOT.watchdog
+dist-web/
+# local-only notes (not published)
+docs/AUTOPILOT.md
+docs/AUTOPILOT.lock
+docs/REA-1PASSWORD.md
+docs/OVERNIGHT-REPORT.md

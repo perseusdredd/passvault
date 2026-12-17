@@ -1,0 +1,1203 @@
+/**
+ * PassVaultStore — concrete VaultStore. Key hierarchy:
+ *   accountKey (password + secret key) -> vaultKey (per vault) -> itemKey (per item).
+ * Decrypted state (keys + item index) lives only between unlock() and lock().
+ */
+import { cryptoEngine } from '@core/crypto/engine';
+import type { B64, KdfParams, RawKey, Sealed } from '@core/crypto/types';
+import type { ItemMeta, Uri, Vault, VaultItem } from '@core/models/item';
+import type { LockState } from '@/lib/rpc';
+import { registrableDomain } from './psl';
+import type { AccountBlob, BlobStorage, ItemFilter, VaultStore } from './types';
+
+type BlobItem = AccountBlob['items'][number];
+type BlobVault = AccountBlob['vaults'][number];
+/** Authenticated deletion marker (proof is sealed under the account key, bound to id/ver/deletedAt). */
+interface Tombstone {
+  id: string;
+  deletedAt: number;
+  ver: number;
+  proof: Sealed;
+}
+/** Blob as persisted by this store: AccountBlob plus tombstones (types.ts is owned elsewhere). */
+type StoreBlob = AccountBlob & { tombstones?: Tombstone[] };
+/** Decrypted index entry: item meta plus uris (origin matching), monotonic ver and data hash (sealed in meta). */
+type IndexEntry = ItemMeta & { uris: Uri[]; ver: number; dataHash: string };
+
+export interface StoreOptions {
+  /** override KDF params factory (tests use cheap PBKDF2) */
+  newKdf?: () => KdfParams;
+  /** max prior versions retained per item */
+  maxHistory?: number;
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const UNLOCK_PLAINTEXT = enc.encode('passvault:unlock-check:v1');
+const MAX_HISTORY_DEFAULT = 50;
+/** accepted forward clock skew for remote updatedAt */
+const MAX_SKEW_MS = 5 * 60 * 1000;
+const TOMB_PLAINTEXT = enc.encode('passvault:tombstone:v1');
+
+/** unlockCheck AAD binds the KDF params, so a swapped/downgraded kdf fails unlock. */
+const unlockAad = (k: KdfParams) =>
+  enc.encode(`pv:unlock:${k.algo}:${k.salt}:${k.memoryKiB ?? ''}:${k.iterations}:${k.parallelism ?? ''}:${k.keyLen}`);
+const ACCOUNT_KEY_AAD = enc.encode('pv:accountkey');
+const ALIAS_KEY_AAD = enc.encode('pv:aliaskey');
+const KEYPAIR_INTEGRITY_ERROR = 'account keypair integrity check failed';
+const wrapVaultAad = (vaultId: string) => enc.encode(`pv:wrap:vault:${vaultId}`);
+const wrapItemAad = (vaultId: string, itemId: string) => enc.encode(`pv:wrap:item:${vaultId}:${itemId}`);
+const tombAad = (t: { id: string; ver: number; deletedAt: number }) =>
+  enc.encode(`pv:tomb:${t.id}:${t.ver}:${t.deletedAt}`);
+
+async function sha256Hex(s: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+  let h = '';
+  for (const b of d) h += b.toString(16).padStart(2, '0');
+  return h;
+}
+
+/** decoded byte length of a base64 / base64url string (padding optional) */
+export function b64DecodedLength(s: string): number {
+  const t = s.replace(/=+$/, '');
+  return Math.floor((t.length * 3) / 4);
+}
+
+const jsonBytes =(v: unknown): Uint8Array => enc.encode(JSON.stringify(v));
+const parseBytes = <T>(b: Uint8Array): T => JSON.parse(dec.decode(b)) as T;
+const itemAad = (id: string) => enc.encode(`pv:item:${id}`);
+const metaAad = (id: string) => enc.encode(`pv:meta:${id}`);
+const histAad = (id: string) => enc.encode(`pv:hist:${id}`);
+
+function toMeta(i: ItemMeta): ItemMeta {
+  const m: ItemMeta = {
+    id: i.id,
+    type: i.type,
+    title: i.title,
+    vaultId: i.vaultId,
+    tags: [...i.tags],
+    favorite: i.favorite,
+    archived: i.archived,
+    trashed: i.trashed,
+    createdAt: i.createdAt,
+    updatedAt: i.updatedAt,
+  };
+  if (i.faviconUrl !== undefined) m.faviconUrl = i.faviconUrl;
+  if (typeof i.subtitle === 'string') m.subtitle = i.subtitle;
+  if (typeof i.otp === 'boolean') m.otp = i.otp;
+  return m;
+}
+
+/** Whether an item carries a one-time password (its TOTP slot or an OTP field). */
+export function itemHasOtp(it: Pick<VaultItem, 'totp' | 'sections'>): boolean {
+  return !!it.totp?.trim() || it.sections.some((s) => s.fields.some((f) => f.kind === 'otp' && f.value.trim() !== ''));
+}
+
+/** Search form of a string: no accents, Turkish dotted/dotless i folded, lower case ("İstanbul", "IŞIK" -> "istanbul", "isik"). */
+export function foldSearch(s: string): string {
+  return s.normalize('NFKD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/I/g, 'i').toLowerCase();
+}
+
+const USERNAME_LABELS = new Set(['username', 'user name', 'login', 'email', 'e-mail', 'e-posta', 'kullanıcı adı']);
+
+/** List subtitle of an item (kept in the encrypted meta next to the title). */
+export function itemSubtitle(it: Pick<VaultItem, 'type' | 'sections'>): string {
+  const fields = it.sections.flatMap((s) => s.fields);
+  const text = (v: string | undefined) => (v ?? '').trim().slice(0, 120);
+  if (it.type === 'login') {
+    const f = fields.find((x) => x.id === 'username')
+      ?? fields.find((x) => USERNAME_LABELS.has(x.label.trim().toLowerCase()))
+      ?? fields.find((x) => x.kind === 'email');
+    return f && !f.concealed && f.kind !== 'password' ? text(f.value) : '';
+  }
+  if (it.type === 'creditCard') {
+    const n = fields.find((x) => x.id === 'number' || /^(card )?number$/i.test(x.label.trim()));
+    const digits = (n?.value ?? '').replace(/\D/g, '');
+    return digits.length >= 4 ? `•••• ${digits.slice(-4)}` : '';
+  }
+  if (it.type === 'identity') return text(fields.find((x) => x.kind === 'email')?.value);
+  if (it.type === 'bankAccount') {
+    const n = fields.find((x) => x.id === 'iban' || /^(iban|account number)$/i.test(x.label.trim()));
+    const chars = (n?.value ?? '').replace(/[^A-Za-z0-9]/g, '');
+    return chars.length >= 4 ? `•••• ${chars.slice(-4).toUpperCase()}` : '';
+  }
+  return '';
+}
+
+// ---------- origin matching ----------
+
+function parseUrl(s: string): URL | null {
+  const t = s.trim();
+  if (!t) return null;
+  try {
+    return new URL(t.includes('://') ? t : `https://${t}`);
+  } catch {
+    return null;
+  }
+}
+
+/** Registrable domain via the Public Suffix List (private suffixes included). */
+export function baseDomain(host: string): string {
+  return registrableDomain(host);
+}
+
+const trimSlash = (s: string) => s.replace(/\/+$/, '');
+
+const isLoopback = (host: string) => {
+  const h = host.toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+};
+
+function effPort(u: URL): string {
+  if (u.port) return u.port;
+  return u.protocol === 'https:' ? '443' : u.protocol === 'http:' ? '80' : '';
+}
+
+/** scheme + port gate for host/domain modes (H3). */
+function schemePortOk(u: URL, o: URL): boolean {
+  if (o.protocol !== 'https:' && o.protocol !== 'http:') return false;
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  // http origin only for loopback, or when the saved URI is itself explicitly http (scheme must then be equal)
+  if (!isLoopback(o.hostname) && o.protocol !== u.protocol) return false;
+  return effPort(u) === effPort(o);
+}
+
+export function uriMatchesOrigin(uri: Uri, origin: string): boolean {
+  if (uri.match === 'never') return false;
+  const o = parseUrl(origin);
+  if (!o) return false;
+  switch (uri.match) {
+    case 'host': {
+      const u = parseUrl(uri.href);
+      return !!u && schemePortOk(u, o) && u.hostname.toLowerCase() === o.hostname.toLowerCase();
+    }
+    case 'domain': {
+      const u = parseUrl(uri.href);
+      return !!u && schemePortOk(u, o) && baseDomain(u.hostname) === baseDomain(o.hostname);
+    }
+    case 'startsWith': {
+      const u = parseUrl(uri.href);
+      if (!u || u.origin !== o.origin) return false;
+      const up = trimSlash(u.pathname);
+      const op = trimSlash(o.pathname);
+      return up === '' || op === up || op.startsWith(`${up}/`);
+    }
+    case 'exact': {
+      const u = parseUrl(uri.href);
+      return !!u && trimSlash(u.href) === trimSlash(o.href);
+    }
+    case 'regex': {
+      if (uri.href.length > 500 || regexLooksUnsafe(uri.href)) return false;
+      try {
+        return new RegExp(`^(?:${uri.href})$`).test(o.origin);
+      } catch {
+        return false;
+      }
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * The regex runs against a page-chosen origin, so a pattern that can backtrack exponentially
+ * (nested repetition like (a+)+, repeated alternation like (a|a)*, backreferences) would freeze
+ * the background. Such patterns never match; use the domain / host modes instead.
+ */
+export function regexLooksUnsafe(src: string): boolean {
+  const risky: boolean[] = []; // per open group: holds a quantifier or alternation
+  let closedRisky = false; // the token just before is a risky group
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '\\') {
+      if (/[1-9k]/.test(src[i + 1] ?? '')) return true;
+      i++;
+    } else if (c === '[') {
+      i++;
+      if (src[i] === '^') i++;
+      if (src[i] === ']') i++;
+      while (i < src.length && src[i] !== ']') i += src[i] === '\\' ? 2 : 1;
+    } else if (c === '(') {
+      risky.push(false);
+    } else if (c === ')') {
+      const r = risky.pop() ?? false;
+      if (r && risky.length) risky[risky.length - 1] = true;
+      closedRisky = r;
+      continue;
+    } else if (c === '*' || c === '+' || c === '{') {
+      if (closedRisky) return true;
+      if (risky.length) risky[risky.length - 1] = true;
+    } else if (c === '|') {
+      if (risky.length) risky[risky.length - 1] = true;
+    }
+    closedRisky = false;
+  }
+  return false;
+}
+
+/** FQDN form (example.com.) is the same site; without this it slipped past the never-fill list. */
+const hostOf = (s: string): string | undefined => parseUrl(s)?.hostname.toLowerCase().replace(/\.$/, '');
+
+/** Origin is on the never-fill list: an entry matches its own host and every subdomain. */
+export function siteNeverFill(origin: string, sites: readonly string[]): boolean {
+  const host = hostOf(origin);
+  if (!host) return false;
+  return sites.some((s) => {
+    const h = hostOf(s);
+    return !!h && (host === h || host.endsWith(`.${h}`));
+  });
+}
+
+// ---------- store ----------
+
+export class PassVaultStore implements VaultStore {
+  private readonly storage: BlobStorage;
+  private readonly newKdf: () => KdfParams;
+  private readonly maxHistory: number;
+
+  private loaded = false;
+  private blob: StoreBlob | null = null;
+  private accountKey: RawKey | null = null;
+  private vaultKeys = new Map<string, RawKey>();
+  private index = new Map<string, IndexEntry>();
+  private unlocked = false;
+  private chain: Promise<unknown> = Promise.resolve();
+  /** bumped by lock(); async steps abort their commit when it changed */
+  private gen = 0;
+  private warnings: string[] = [];
+  /** set when the stored account public key does not match its sealed private key (H-A2) */
+  private keyPairBad = false;
+
+  constructor(storage: BlobStorage, opts: StoreOptions = {}) {
+    this.storage = storage;
+    this.newKdf = opts.newKdf ?? (() => cryptoEngine.newKdfParams());
+    this.maxHistory = opts.maxHistory ?? MAX_HISTORY_DEFAULT;
+  }
+
+  /** Load the persisted blob so the sync `state()` is accurate. Call once on worker start. */
+  async init(): Promise<void> {
+    this.blob = await this.storage.loadBlob();
+    this.loaded = true;
+  }
+
+  /** Integrity warnings from the last unlock/importBlob (items skipped or rejected). Never contains secrets. */
+  integrityWarnings(): string[] {
+    return [...this.warnings];
+  }
+
+  /** serialize mutating operations */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async ensureLoaded(): Promise<void> {
+    if (!this.loaded) await this.init();
+  }
+
+  private requireUnlocked(): RawKey {
+    if (!this.unlocked || !this.accountKey || !this.blob) throw new Error('vault is locked');
+    return this.accountKey;
+  }
+
+  /** throw if lock() ran since `g` was captured */
+  private assertGen(g: number): void {
+    if (g !== this.gen) throw new Error('vault is locked');
+  }
+
+  private vaultKey(id: string): RawKey {
+    const k = this.vaultKeys.get(id);
+    if (!k) throw new Error('unknown vault');
+    return k;
+  }
+
+  private defaultVaultId(): string {
+    const first = this.blob?.vaults[0];
+    if (!first) throw new Error('no vault');
+    return first.meta.id;
+  }
+
+  /** seal a JSON value and zero the plaintext bytes afterwards */
+  private async sealJson(key: RawKey, v: unknown, aad: Uint8Array): Promise<Sealed> {
+    const bytes = jsonBytes(v);
+    try {
+      return await cryptoEngine.seal(key, bytes, aad);
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+  }
+
+  // ---------- lifecycle ----------
+
+  create(masterPassword: string): Promise<{ secretKey: B64 }> {
+    const g = this.gen;
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      if (this.blob) throw new Error('account already exists');
+      const secretKey = cryptoEngine.generateSecretKey();
+      const kdf = this.newKdf();
+      const accountKey = await cryptoEngine.deriveAccountKey(masterPassword, secretKey, kdf);
+      const vaultKey = await cryptoEngine.generateItemKey();
+      const vaultId = crypto.randomUUID();
+      const wrappedKey = await cryptoEngine.wrapKey(accountKey, vaultKey, wrapVaultAad(vaultId));
+      const unlockCheck = await cryptoEngine.seal(accountKey, UNLOCK_PLAINTEXT, unlockAad(kdf));
+      const blob: StoreBlob = {
+        v: 1,
+        kdf,
+        unlockCheck,
+        vaults: [{ meta: { id: vaultId, name: 'Personal' }, wrappedKey }],
+        items: [],
+        updatedAt: Date.now(),
+      };
+      await this.storage.saveSecretKey(secretKey);
+      await this.storage.saveBlob(blob);
+      this.blob = blob;
+      // lock() during creation: the account exists, but stay locked
+      if (g === this.gen) {
+        this.accountKey = accountKey;
+        this.vaultKeys = new Map([[vaultId, vaultKey]]);
+        this.index = new Map();
+        this.unlocked = true;
+      }
+      return { secretKey };
+    });
+  }
+
+  unlock(masterPassword: string): Promise<boolean> {
+    const g = this.gen;
+    return this.exclusive(async () => {
+      if (g !== this.gen) return false;
+      await this.ensureLoaded();
+      const blob: StoreBlob | null = await this.storage.loadBlob();
+      const sk = await this.storage.loadSecretKey();
+      if (!blob || !sk) return false;
+      if (g !== this.gen) return false;
+      this.blob = blob;
+      let accountKey: RawKey;
+      try {
+        accountKey = await cryptoEngine.deriveAccountKey(masterPassword, sk, blob.kdf);
+        const check = await cryptoEngine.open(accountKey, blob.unlockCheck, unlockAad(blob.kdf));
+        const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
+        cryptoEngine.zero(check);
+        if (!ok) return false;
+      } catch {
+        return false;
+      }
+      if (g !== this.gen) return false;
+      const warnings: string[] = [];
+      const vaultKeys = new Map<string, RawKey>();
+      for (const v of blob.vaults) {
+        vaultKeys.set(v.meta.id, await cryptoEngine.unwrapKey(accountKey, v.wrappedKey, wrapVaultAad(v.meta.id)));
+      }
+      const index = new Map<string, IndexEntry>();
+      for (const it of blob.items) {
+        const vk = vaultKeys.get(it.vaultId);
+        if (!vk) {
+          warnings.push(`item ${it.id}: unknown vault`);
+          continue;
+        }
+        try {
+          const e = await this.openMeta(vk, it);
+          index.set(it.id, { ...e, ver: Number.isInteger(e.ver) ? e.ver : 0, dataHash: e.dataHash ?? '' });
+        } catch {
+          // undecryptable entry (corrupt/foreign): skip rather than lock the user out, but surface it
+          warnings.push(`item ${it.id}: failed to decrypt`);
+        }
+      }
+      // H-A2: stored public key must belong to the sealed private key; otherwise flag it (keypair use refused)
+      let keyPairBad = false;
+      if (blob.accountPrivateKey && blob.accountPublicKey) {
+        try {
+          keyPairBad = !(await this.keyPairMatches(accountKey, blob.accountPrivateKey, blob.accountPublicKey));
+        } catch {
+          keyPairBad = true;
+        }
+        if (keyPairBad) warnings.push('account keypair: public key does not match private key');
+      }
+      // lock() ran while we were deriving/decrypting: do not commit
+      if (g !== this.gen) return false;
+      this.clearMemory();
+      this.keyPairBad = keyPairBad;
+      this.accountKey = accountKey;
+      this.vaultKeys = vaultKeys;
+      this.index = index;
+      this.warnings = warnings;
+      this.unlocked = true;
+      return true;
+    });
+  }
+
+  /** Side-effect-free master-password check (locked or unlocked): derive (non-extractable CryptoKey, nothing to zero), open unlockCheck; the opened check bytes are zeroed. */
+  verifyPassword(password: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      try {
+        const blob: StoreBlob | null = await this.storage.loadBlob();
+        const sk = await this.storage.loadSecretKey();
+        if (!blob || !sk) return false;
+        const key = await cryptoEngine.deriveAccountKey(password, sk, blob.kdf);
+        const check = await cryptoEngine.open(key, blob.unlockCheck, unlockAad(blob.kdf));
+        const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
+        cryptoEngine.zero(check);
+        return ok;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  /** Server login secret for this vault's account, or null on a wrong password. */
+  authKey(password: string): Promise<{ authKey: B64; kdf: KdfParams } | null> {
+    return this.exclusive(async () => {
+      const blob: StoreBlob | null = await this.storage.loadBlob();
+      const sk = await this.storage.loadSecretKey();
+      if (!blob || !sk) return null;
+      try {
+        const key = await cryptoEngine.deriveAccountKey(password, sk, blob.kdf);
+        cryptoEngine.zero(await cryptoEngine.open(key, blob.unlockCheck, unlockAad(blob.kdf)));
+      } catch {
+        return null;
+      }
+      return { authKey: await cryptoEngine.deriveAuthKey(password, sk, blob.kdf), kdf: blob.kdf };
+    });
+  }
+
+  /** Server login key for `password` under another device's KDF params (after a password change there). */
+  remoteAuthKey(password: string, kdf: KdfParams): Promise<B64 | null> {
+    return this.exclusive(async () => {
+      const sk = await this.storage.loadSecretKey();
+      return sk ? cryptoEngine.deriveAuthKey(password, sk, kdf) : null;
+    });
+  }
+
+  /**
+   * Sign-in on a new device: take the account's blob from the server plus the user's Secret Key.
+   * Refuses when this device already holds items (never silently replaces a vault). Stays locked.
+   */
+  adopt(remote: AccountBlob, secretKey: B64): Promise<void> {
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      if (this.blob && this.blob.items.length > 0) throw new Error('local vault not empty');
+      if (remote.v !== 1 || !remote.kdf || !remote.unlockCheck) throw new Error('unsupported blob version');
+      this.gen++;
+      this.clearMemory();
+      await this.storage.saveSecretKey(secretKey);
+      await this.storage.saveBlob(remote as StoreBlob);
+      this.blob = remote as StoreBlob;
+    });
+  }
+
+  /**
+   * Change the master password. Same secret key, fresh KDF params, new account key.
+   * Re-wraps every vault key and tombstone proof, re-seals unlockCheck, persists, then swaps
+   * the in-memory account key. Returns false when oldPassword is wrong.
+   */
+  changeMasterPassword(oldPassword: string, newPassword: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      this.requireUnlocked();
+      const g = this.gen;
+      const blob = this.blob;
+      if (!blob) throw new Error('vault is locked');
+      const sk = await this.storage.loadSecretKey();
+      if (!sk) throw new Error('vault is locked');
+      this.assertGen(g);
+
+      // verify the old password against the stored unlockCheck
+      let oldKey: RawKey;
+      try {
+        oldKey = await cryptoEngine.deriveAccountKey(oldPassword, sk, blob.kdf);
+        const check = await cryptoEngine.open(oldKey, blob.unlockCheck, unlockAad(blob.kdf));
+        const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
+        cryptoEngine.zero(check);
+        if (!ok) return false;
+      } catch {
+        return false;
+      }
+      this.assertGen(g);
+
+      const kdf = this.newKdf();
+      const newKey = await cryptoEngine.deriveAccountKey(newPassword, sk, kdf);
+      const unlockCheck = await cryptoEngine.seal(newKey, UNLOCK_PLAINTEXT, unlockAad(kdf));
+      const next = await this.rewrap(blob, oldKey, newKey, kdf, unlockCheck, g);
+      await this.storage.saveBlob(next);
+      this.blob = next;
+      if (g === this.gen) this.accountKey = newKey;
+      return true;
+    });
+  }
+
+  /**
+   * Another device changed the master password: re-wrap this (unlocked) vault under the server copy's
+   * KDF params and account key, so the normal merge (importBlob) accepts it and nothing local is lost.
+   * Returns false, changing nothing, when `newPassword` does not open `remote`.
+   */
+  followRemoteKey(newPassword: string, remote: AccountBlob): Promise<boolean> {
+    return this.exclusive(async () => {
+      const oldKey = this.requireUnlocked();
+      const g = this.gen;
+      const blob = this.blob;
+      if (!blob) throw new Error('vault is locked');
+      if (remote.v !== 1 || !remote.kdf || !remote.unlockCheck) throw new Error('unsupported blob version');
+      const sk = await this.storage.loadSecretKey();
+      if (!sk) throw new Error('vault is locked');
+      let newKey: RawKey;
+      try {
+        newKey = await cryptoEngine.deriveAccountKey(newPassword, sk, remote.kdf);
+        const check = await cryptoEngine.open(newKey, remote.unlockCheck, unlockAad(remote.kdf));
+        const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
+        cryptoEngine.zero(check);
+        if (!ok) return false;
+      } catch {
+        return false;
+      }
+      this.assertGen(g);
+      const next = await this.rewrap(blob, oldKey, newKey, remote.kdf, remote.unlockCheck, g);
+      await this.storage.saveBlob(next);
+      this.blob = next;
+      if (g === this.gen) this.accountKey = newKey;
+      return true;
+    });
+  }
+
+  /** Copy of `blob` with every key and proof sealed under the account key moved from oldKey to newKey. */
+  private async rewrap(blob: StoreBlob, oldKey: RawKey, newKey: RawKey, kdf: StoreBlob['kdf'], unlockCheck: StoreBlob['unlockCheck'], g: number): Promise<StoreBlob> {
+    const vaults: BlobVault[] = [];
+    for (const v of blob.vaults) {
+      const vk = await cryptoEngine.unwrapKey(oldKey, v.wrappedKey, wrapVaultAad(v.meta.id));
+      vaults.push({ meta: v.meta, wrappedKey: await cryptoEngine.wrapKey(newKey, vk, wrapVaultAad(v.meta.id)) });
+    }
+    // tombstone proofs are sealed under the account key: re-seal so they stay verifiable
+    const tombstones: Tombstone[] = [];
+    for (const t of blob.tombstones ?? []) {
+      tombstones.push({ ...t, proof: await cryptoEngine.seal(newKey, TOMB_PLAINTEXT, tombAad(t)) });
+    }
+    this.assertGen(g);
+
+    const next: StoreBlob = { ...blob, kdf, unlockCheck, vaults, updatedAt: Date.now() };
+    if (blob.accountPrivateKey) {
+      const pk = await cryptoEngine.open(oldKey, blob.accountPrivateKey, ACCOUNT_KEY_AAD);
+      try {
+        next.accountPrivateKey = await cryptoEngine.seal(newKey, pk, ACCOUNT_KEY_AAD);
+      } finally {
+        cryptoEngine.zero(pk);
+      }
+      this.assertGen(g);
+    }
+    if (blob.aliasApiKey) {
+      const ak = await cryptoEngine.open(oldKey, blob.aliasApiKey, ALIAS_KEY_AAD);
+      try {
+        next.aliasApiKey = await cryptoEngine.seal(newKey, ak, ALIAS_KEY_AAD);
+      } finally {
+        cryptoEngine.zero(ak);
+      }
+      this.assertGen(g);
+    }
+    if (blob.tombstones) next.tombstones = tombstones;
+    return next;
+  }
+
+  // ---------- account share keypair ----------
+
+  ensureAccountKeyPair(): Promise<{ publicKeyB64: B64 }> {
+    return this.exclusive(async () => {
+      const accountKey = this.requireUnlocked();
+      const g = this.gen;
+      const blob = this.blob;
+      if (!blob) throw new Error('vault is locked');
+      if (this.keyPairBad) throw new Error(KEYPAIR_INTEGRITY_ERROR);
+      if (blob.accountPublicKey && blob.accountPrivateKey) {
+        if (!(await this.keyPairMatches(accountKey, blob.accountPrivateKey, blob.accountPublicKey))) {
+          this.assertGen(g);
+          this.keyPairBad = true;
+          throw new Error(KEYPAIR_INTEGRITY_ERROR);
+        }
+        this.assertGen(g);
+        return { publicKeyB64: blob.accountPublicKey };
+      }
+      const kp = await cryptoEngine.generateAccountKeyPair();
+      const pkBytes = enc.encode(kp.privateKeyPkcs8B64);
+      let sealed: Sealed;
+      try {
+        sealed = await cryptoEngine.seal(accountKey, pkBytes, ACCOUNT_KEY_AAD);
+      } finally {
+        cryptoEngine.zero(pkBytes);
+      }
+      this.assertGen(g);
+      blob.accountPublicKey = kp.publicKeyB64;
+      blob.accountPrivateKey = sealed;
+      blob.updatedAt = Date.now();
+      await this.storage.saveBlob(blob);
+      return { publicKeyB64: kp.publicKeyB64 };
+    });
+  }
+
+  /** true iff the sealed private key opens under accountKey and its public half equals `pub`. */
+  private async keyPairMatches(accountKey: RawKey, sealedPriv: Sealed, pub: string): Promise<boolean> {
+    const bytes = await cryptoEngine.open(accountKey, sealedPriv, ACCOUNT_KEY_AAD);
+    try {
+      return await cryptoEngine.publicKeyMatchesPrivate(pub, dec.decode(bytes));
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+  }
+
+  async getAccountPublicKey(): Promise<B64 | null> {
+    this.requireUnlocked();
+    if (this.keyPairBad) throw new Error(KEYPAIR_INTEGRITY_ERROR);
+    return this.blob?.accountPublicKey ?? null;
+  }
+
+  async getAccountPrivateKeyPkcs8B64(): Promise<B64 | null> {
+    const accountKey = this.requireUnlocked();
+    if (this.keyPairBad) throw new Error(KEYPAIR_INTEGRITY_ERROR);
+    const g = this.gen;
+    const sealed = this.blob?.accountPrivateKey;
+    if (!sealed) return null;
+    const bytes = await cryptoEngine.open(accountKey, sealed, ACCOUNT_KEY_AAD);
+    try {
+      this.assertGen(g);
+      return dec.decode(bytes);
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+  }
+
+  // ---------- email alias API key ----------
+  // shortcut: device-local; importBlob does not adopt a remote key. Add merge when users ask for it.
+
+  setAliasApiKey(key: string | null): Promise<void> {
+    return this.exclusive(async () => {
+      const accountKey = this.requireUnlocked();
+      const g = this.gen;
+      const blob = this.blob;
+      if (!blob) throw new Error('vault is locked');
+      if (!key) {
+        delete blob.aliasApiKey;
+      } else {
+        const bytes = enc.encode(key);
+        try {
+          blob.aliasApiKey = await cryptoEngine.seal(accountKey, bytes, ALIAS_KEY_AAD);
+        } finally {
+          cryptoEngine.zero(bytes);
+        }
+        this.assertGen(g);
+      }
+      blob.updatedAt = Date.now();
+      await this.storage.saveBlob(blob);
+    });
+  }
+
+  async getAliasApiKey(): Promise<string | null> {
+    const accountKey = this.requireUnlocked();
+    const g = this.gen;
+    const sealed = this.blob?.aliasApiKey;
+    if (!sealed) return null;
+    const bytes = await cryptoEngine.open(accountKey, sealed, ALIAS_KEY_AAD);
+    try {
+      this.assertGen(g);
+      return dec.decode(bytes);
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+  }
+
+  // ---------- attachments ----------
+
+  /** read-modify-write of an item's attachments, atomic under the store mutex (M2). */
+  private mutateAttachments(
+    itemId: string,
+    fn: (list: NonNullable<VaultItem['attachments']>) => NonNullable<VaultItem['attachments']>,
+  ): Promise<void> {
+    return this.exclusive(async () => {
+      this.requireUnlocked();
+      const g = this.gen;
+      const item = await this.getItem(itemId);
+      this.assertGen(g);
+      if (!item) throw new Error('item not found');
+      const attachments = fn([...(item.attachments ?? [])]);
+      const next: VaultItem = { ...item };
+      if (attachments.length) next.attachments = attachments;
+      else delete next.attachments;
+      await this.saveItemLocked(next);
+    });
+  }
+
+  async addAttachment(itemId: string, a: { name: string; mime: string; dataB64: string }): Promise<string> {
+    const id = crypto.randomUUID();
+    const size = b64DecodedLength(a.dataB64);
+    await this.mutateAttachments(itemId, (l) => [...l, { id, name: a.name, mime: a.mime, size, dataB64: a.dataB64 }]);
+    return id;
+  }
+
+  async listAttachments(itemId: string): Promise<Array<{ id: string; name: string; mime: string; size: number }>> {
+    const item = await this.getItem(itemId);
+    return (item?.attachments ?? []).map(({ id, name, mime, size }) => ({ id, name, mime, size }));
+  }
+
+  async getAttachment(
+    itemId: string,
+    attachmentId: string,
+  ): Promise<{ dataB64: string; name: string; mime: string } | null> {
+    const a = (await this.getItem(itemId))?.attachments?.find((x) => x.id === attachmentId);
+    return a ? { dataB64: a.dataB64, name: a.name, mime: a.mime } : null;
+  }
+
+  async removeAttachment(itemId: string, attachmentId: string): Promise<void> {
+    await this.mutateAttachments(itemId, (l) => l.filter((x) => x.id !== attachmentId));
+  }
+
+  private clearMemory(): void {
+    this.accountKey = null;
+    this.vaultKeys.clear();
+    this.index.clear();
+    this.unlocked = false;
+  }
+
+  lock(): void {
+    // invalidate every in-flight async step, then drop all key references so they are GC'd.
+    this.gen++;
+    this.clearMemory();
+  }
+
+  state(): { state: LockState; itemCount: number } {
+    if (!this.blob) return { state: 'uninitialized', itemCount: 0 };
+    if (!this.unlocked) return { state: 'locked', itemCount: this.blob.items.length };
+    let n = 0;
+    for (const e of this.index.values()) if (!e.trashed) n++;
+    return { state: 'unlocked', itemCount: n };
+  }
+
+  // ---------- sealing helpers ----------
+
+  private async openMeta(vk: RawKey, it: BlobItem): Promise<IndexEntry> {
+    const bytes = await cryptoEngine.open(vk, it.meta, metaAad(it.id));
+    try {
+      return parseBytes<IndexEntry>(bytes);
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+  }
+
+  private async openItem(it: BlobItem): Promise<VaultItem> {
+    const vk = this.vaultKey(it.vaultId);
+    const ik = await cryptoEngine.unwrapKey(vk, it.wrappedItemKey, wrapItemAad(it.vaultId, it.id));
+    const bytes = await cryptoEngine.open(ik, it.data, itemAad(it.id));
+    try {
+      return parseBytes<VaultItem>(bytes);
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+  }
+
+  private findBlobItem(id: string): BlobItem | undefined {
+    return this.blob?.items.find((i) => i.id === id);
+  }
+
+  // ---------- items ----------
+
+  async listItems(filter: ItemFilter = {}): Promise<ItemMeta[]> {
+    this.requireUnlocked();
+    const q = filter.query?.trim() ? foldSearch(filter.query.trim()) : undefined;
+    await this.backfillSubtitles();
+    const out: ItemMeta[] = [];
+    for (const e of this.index.values()) {
+      if (e.trashed && !filter.includeTrashed) continue;
+      if (filter.vaultId && e.vaultId !== filter.vaultId) continue;
+      if (filter.type && e.type !== filter.type) continue;
+      if (filter.tag && !e.tags.includes(filter.tag)) continue;
+      if (q) {
+        const hay = foldSearch([e.title, e.subtitle ?? '', ...e.tags, ...e.uris.map((u) => u.href)].join('\n'));
+        if (!hay.includes(q)) continue;
+      }
+      out.push(toMeta(e));
+    }
+    out.sort((a, b) => b.updatedAt - a.updatedAt);
+    return out;
+  }
+
+  /** Items saved before subtitles / the otp flag existed: compute them once per unlock, in memory only (a save persists them). */
+  private async backfillSubtitles(): Promise<void> {
+    const g = this.gen;
+    for (const e of this.index.values()) {
+      if (e.subtitle !== undefined && e.otp !== undefined) continue;
+      const it = this.findBlobItem(e.id);
+      let sub = '';
+      let otp = false;
+      try {
+        if (it) { const full = await this.openItem(it); sub = itemSubtitle(full); otp = itemHasOtp(full); }
+      } catch {
+        // undecryptable: leave the type name as subtitle
+      }
+      if (g !== this.gen) return; // locked meanwhile
+      if (e.subtitle === undefined) e.subtitle = sub;
+      if (e.otp === undefined) e.otp = otp;
+    }
+  }
+
+  async getItem(id: string): Promise<VaultItem | null> {
+    this.requireUnlocked();
+    const it = this.findBlobItem(id);
+    if (!it || !this.index.has(id)) return null;
+    return this.openItem(it);
+  }
+
+  saveItem(item: VaultItem): Promise<{ id: string }> {
+    return this.exclusive(() => this.saveItemLocked(item));
+  }
+
+  /** Drop every previous version of one item (no new snapshot); returns how many were dropped. */
+  clearHistory(id: string): Promise<number> {
+    return this.exclusive(async () => {
+      this.requireUnlocked();
+      const g = this.gen;
+      const sid = String(id);
+      const it = this.findBlobItem(sid);
+      if (!it || !this.index.has(sid)) throw new Error('item not found');
+      const cur = await this.openItem(it);
+      this.assertGen(g);
+      const n = cur.history?.length ?? 0;
+      if (n > 0) await this.saveItemLocked({ ...cur, history: [] }, true);
+      return n;
+    });
+  }
+
+  /**
+   * Save many items with one storage write (an import): writing the whole blob per item made a
+   * 2000-item import take ~25 s. A lock mid-way aborts it; nothing is written, unlock reloads storage.
+   */
+  saveItems(items: VaultItem[]): Promise<string[]> {
+    return this.exclusive(async () => {
+      const ids: string[] = [];
+      for (const it of items) ids.push((await this.saveItemLocked(it, false, false)).id);
+      if (ids.length > 0) {
+        this.requireUnlocked();
+        await this.storage.saveBlob(this.blob!);
+      }
+      return ids;
+    });
+  }
+
+  /** saveItem body; callers must already hold the exclusive() mutex. `persist` false: caller writes the blob. */
+  private async saveItemLocked(item: VaultItem, dropHistory = false, persist = true): Promise<{ id: string }> {
+    {
+      this.requireUnlocked();
+      const g = this.gen;
+      const blob = this.blob;
+      if (!blob) throw new Error('vault is locked');
+      const id = item.id || crypto.randomUUID();
+      const existing = this.findBlobItem(id);
+      const prior = existing ? await this.openItem(existing) : null;
+      this.assertGen(g);
+      const now = Date.now();
+
+      const vaultId = this.vaultKeys.has(item.vaultId) ? item.vaultId : (prior?.vaultId ?? this.defaultVaultId());
+      const vk = this.vaultKey(vaultId);
+
+      const itemKey = existing
+        ? await cryptoEngine.unwrapKey(
+            this.vaultKey(existing.vaultId),
+            existing.wrappedItemKey,
+            wrapItemAad(existing.vaultId, id),
+          )
+        : await cryptoEngine.generateItemKey();
+
+      let history = dropHistory ? [] : prior?.history ?? item.history ?? [];
+      if (prior && !dropHistory) {
+        // attachments are not snapshotted (would multiply blob size by maxHistory)
+        const { history: _h, attachments: _a, ...snap } = prior;
+        const snapshot = await this.sealJson(itemKey, snap, histAad(id));
+        history = [...history, { at: prior.updatedAt, snapshot }].slice(-this.maxHistory);
+      }
+
+      const next: VaultItem = {
+        ...item,
+        id,
+        vaultId,
+        createdAt: prior?.createdAt ?? (item.createdAt || now),
+        updatedAt: prior ? Math.max(now, prior.updatedAt + 1) : now,
+        history,
+      };
+
+      const tomb = blob.tombstones?.find((t) => t.id === id);
+      const ver = Math.max(this.index.get(id)?.ver ?? 0, tomb?.ver ?? 0) + 1;
+      const { entry, idx } = await this.sealEntry(next, itemKey, vk, ver);
+      // lock() ran meanwhile: do not persist or repopulate the in-memory index
+      this.assertGen(g);
+      this.replaceBlobItem(blob, entry);
+      if (tomb && blob.tombstones) blob.tombstones = blob.tombstones.filter((t) => t.id !== id);
+      blob.updatedAt = now;
+      if (persist) await this.storage.saveBlob(blob);
+      if (g === this.gen) this.index.set(id, idx);
+      return { id };
+    }
+  }
+
+  async listHistory(id: string): Promise<Array<{ at: number; index: number }>> {
+    this.requireUnlocked();
+    const g = this.gen;
+    const it = this.findBlobItem(id);
+    if (!it || !this.index.has(id)) return [];
+    const cur = await this.openItem(it);
+    this.assertGen(g);
+    return (cur.history ?? []).map((h, index) => ({ at: h.at, index }));
+  }
+
+  async restoreVersion(id: number | string, index: number): Promise<void> {
+    this.requireUnlocked();
+    const g = this.gen;
+    const sid = String(id);
+    const it = this.findBlobItem(sid);
+    if (!it || !this.index.has(sid)) throw new Error('item not found');
+    const cur = await this.openItem(it);
+    const entry = cur.history?.[index];
+    if (!Number.isInteger(index) || !entry) throw new Error('history entry not found');
+    const ik = await cryptoEngine.unwrapKey(this.vaultKey(it.vaultId), it.wrappedItemKey, wrapItemAad(it.vaultId, sid));
+    const bytes = await cryptoEngine.open(ik, entry.snapshot, histAad(sid));
+    let snap: VaultItem;
+    try {
+      snap = parseBytes<VaultItem>(bytes);
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+    this.assertGen(g);
+    // saveItem seals the pre-restore state as a new history entry and keeps existing history
+    const restored: VaultItem = { ...snap, id: sid, vaultId: cur.vaultId, history: cur.history };
+    if (cur.attachments) restored.attachments = cur.attachments; // keep current attachments
+    await this.saveItem(restored);
+  }
+
+  private toIndex(i: VaultItem, ver: number, dataHash: string): IndexEntry {
+    return { ...toMeta(i), subtitle: itemSubtitle(i), otp: itemHasOtp(i), uris: i.uris.map((u) => ({ href: u.href, match: u.match })), ver, dataHash };
+  }
+
+  private async sealEntry(
+    item: VaultItem,
+    itemKey: RawKey,
+    vk: RawKey,
+    ver: number,
+  ): Promise<{ entry: BlobItem; idx: IndexEntry }> {
+    const wrappedItemKey = await cryptoEngine.wrapKey(vk, itemKey, wrapItemAad(item.vaultId, item.id));
+    const data = await this.sealJson(itemKey, item, itemAad(item.id));
+    const idx = this.toIndex(item, ver, await sha256Hex(data.ct));
+    const meta = await this.sealJson(vk, idx, metaAad(item.id));
+    return { entry: { id: item.id, vaultId: item.vaultId, wrappedItemKey, data, meta }, idx };
+  }
+
+  private replaceBlobItem(blob: AccountBlob, entry: BlobItem): void {
+    const i = blob.items.findIndex((x) => x.id === entry.id);
+    if (i >= 0) blob.items[i] = entry;
+    else blob.items.push(entry);
+  }
+
+  async deleteItem(id: string, hard = false): Promise<void> {
+    this.requireUnlocked();
+    if (!hard) {
+      const item = await this.getItem(id);
+      if (!item || item.trashed) return;
+      await this.saveItem({ ...item, trashed: true });
+      return;
+    }
+    await this.exclusive(async () => {
+      const accountKey = this.requireUnlocked();
+      const g = this.gen;
+      const blob = this.blob;
+      if (!blob) throw new Error('vault is locked');
+      const prev = Math.max(this.index.get(id)?.ver ?? 0, blob.tombstones?.find((t) => t.id === id)?.ver ?? 0);
+      const t = { id, deletedAt: Date.now(), ver: prev + 1 };
+      const proof = await cryptoEngine.seal(accountKey, TOMB_PLAINTEXT, tombAad(t));
+      this.assertGen(g);
+      blob.items = blob.items.filter((i) => i.id !== id);
+      blob.tombstones = [...(blob.tombstones ?? []).filter((x) => x.id !== id), { ...t, proof }];
+      blob.updatedAt = Date.now();
+      await this.storage.saveBlob(blob);
+      this.index.delete(id);
+    });
+  }
+
+  async revealSecret(id: string, fieldId: string): Promise<string | null> {
+    const item = await this.getItem(id);
+    if (!item) return null;
+    for (const s of item.sections) {
+      for (const f of s.fields) {
+        if (f.id === fieldId) return f.value;
+      }
+    }
+    return null;
+  }
+
+  async listVaults(): Promise<Vault[]> {
+    this.requireUnlocked();
+    const out: Vault[] = [];
+    for (const v of this.blob?.vaults ?? []) out.push({ ...v.meta, wrappedKey: v.wrappedKey });
+    return out;
+  }
+
+  async itemsForOrigin(origin: string): Promise<ItemMeta[]> {
+    this.requireUnlocked();
+    await this.backfillSubtitles();
+    const out: ItemMeta[] = [];
+    for (const e of this.index.values()) {
+      if (e.trashed || e.archived) continue;
+      if (e.uris.some((u) => uriMatchesOrigin(u, origin))) out.push(toMeta(e));
+    }
+    out.sort((a, b) => b.updatedAt - a.updatedAt);
+    return out;
+  }
+
+  // ---------- sync ----------
+
+  async exportBlob(): Promise<AccountBlob | null> {
+    await this.ensureLoaded();
+    return this.blob ? structuredClone(this.blob) : null;
+  }
+
+  /** Open + verify a remote entry: key unwrap (AAD-bound), meta, id/vault, data hash, data decrypt. */
+  private async verifyRemote(r: BlobItem, rvk: RawKey): Promise<IndexEntry> {
+    const ik = await cryptoEngine.unwrapKey(rvk, r.wrappedItemKey, wrapItemAad(r.vaultId, r.id));
+    const m = await this.openMeta(rvk, r);
+    if (m.id !== r.id || m.vaultId !== r.vaultId) throw new Error('id mismatch');
+    if (!Number.isInteger(m.ver) || m.ver < 0) throw new Error('bad version');
+    if (typeof m.updatedAt !== 'number' || !Number.isFinite(m.updatedAt)) throw new Error('bad updatedAt');
+    if (!Array.isArray(m.tags) || !Array.isArray(m.uris)) throw new Error('bad meta');
+    if (m.dataHash !== (await sha256Hex(r.data.ct))) throw new Error('data hash mismatch');
+    const bytes = await cryptoEngine.open(ik, r.data, itemAad(r.id));
+    try {
+      if (parseBytes<VaultItem>(bytes).id !== r.id) throw new Error('data id mismatch');
+    } finally {
+      cryptoEngine.zero(bytes);
+    }
+    return m;
+  }
+
+  /**
+   * Merge a remote blob. Items that fail verification are skipped; reasons are
+   * available from integrityWarnings(). Merge order: (ver, then updatedAt).
+   */
+  importBlob(remote: AccountBlob): Promise<void> {
+    return this.exclusive(async () => {
+      const accountKey = this.requireUnlocked();
+      const g = this.gen;
+      const blob = this.blob;
+      if (!blob) throw new Error('vault is locked');
+      if (remote.v !== 1) throw new Error('unsupported blob version');
+      if (remote.kdf.salt !== blob.kdf.salt) throw new Error('remote blob belongs to a different account');
+      const aad = unlockAad(blob.kdf);
+      const raad = unlockAad(remote.kdf);
+      if (aad.length !== raad.length || aad.some((b, i) => b !== raad[i])) throw new Error('kdf parameters differ');
+      // proves the remote shares our account key (and kdf params)
+      cryptoEngine.zero(await cryptoEngine.open(accountKey, remote.unlockCheck, raad));
+
+      const warnings: string[] = [];
+      const now = Date.now();
+
+      // vaults
+      const remoteKeys = new Map<string, RawKey>();
+      const newVaults: BlobVault[] = [];
+      for (const v of remote.vaults) {
+        try {
+          const rk = await cryptoEngine.unwrapKey(accountKey, v.wrappedKey, wrapVaultAad(v.meta.id));
+          remoteKeys.set(v.meta.id, rk);
+          if (!this.vaultKeys.has(v.meta.id)) newVaults.push({ meta: { ...v.meta }, wrappedKey: v.wrappedKey });
+        } catch {
+          warnings.push(`vault ${v.meta.id}: failed to unwrap`);
+        }
+      }
+      this.assertGen(g);
+
+      // tombstones: local + authenticated remote, highest ver per id
+      const tombs = new Map<string, Tombstone>();
+      for (const t of blob.tombstones ?? []) tombs.set(t.id, t);
+      const rawTombs = (remote as StoreBlob).tombstones;
+      for (const t of Array.isArray(rawTombs) ? rawTombs : []) {
+        try {
+          if (typeof t.id !== 'string' || !Number.isInteger(t.ver) || t.ver < 0 || typeof t.deletedAt !== 'number') {
+            throw new Error('bad tombstone');
+          }
+          cryptoEngine.zero(await cryptoEngine.open(accountKey, t.proof, tombAad(t)));
+          const cur = tombs.get(t.id);
+          if (!cur || cur.ver < t.ver) tombs.set(t.id, { id: t.id, deletedAt: t.deletedAt, ver: t.ver, proof: t.proof });
+        } catch {
+          warnings.push(`tombstone ${String(t?.id)}: invalid, ignored`);
+        }
+      }
+
+      // items
+      const accepted: Array<{ entry: BlobItem; idx: IndexEntry }> = [];
+      for (const r of remote.items) {
+        const rvk = remoteKeys.get(r.vaultId);
+        if (!rvk) {
+          warnings.push(`item ${r.id}: unknown vault`);
+          continue;
+        }
+        let m: IndexEntry;
+        try {
+          m = await this.verifyRemote(r, rvk);
+        } catch {
+          warnings.push(`item ${r.id}: remote integrity check failed, not merged`);
+          continue;
+        }
+        const tomb = tombs.get(r.id);
+        if (tomb && tomb.ver >= m.ver) continue; // deleted: do not resurrect
+        const rUpdated = Math.min(m.updatedAt, now + MAX_SKEW_MS);
+        const local = this.index.get(r.id);
+        if (local && (local.ver > m.ver || (local.ver === m.ver && local.updatedAt >= rUpdated))) continue;
+        const lvk = this.vaultKeys.get(r.vaultId) ?? rvk;
+        const ik = await cryptoEngine.unwrapKey(rvk, r.wrappedItemKey, wrapItemAad(r.vaultId, r.id));
+        const idx: IndexEntry = { ...m, updatedAt: rUpdated };
+        accepted.push({
+          idx,
+          entry: {
+            id: r.id,
+            vaultId: r.vaultId,
+            // re-wrap under the local vault key (identical in practice, safe if they diverged)
+            wrappedItemKey: await cryptoEngine.wrapKey(lvk, ik, wrapItemAad(r.vaultId, r.id)),
+            data: r.data,
+            meta: await this.sealJson(lvk, idx, metaAad(r.id)),
+          },
+        });
+        if (tomb) tombs.delete(r.id); // newer than the deletion
+      }
+      this.assertGen(g);
+
+      // commit (synchronous from here until saveBlob)
+      for (const v of newVaults) {
+        blob.vaults.push(v);
+        const k = remoteKeys.get(v.meta.id);
+        if (k) this.vaultKeys.set(v.meta.id, k);
+      }
+      for (const a of accepted) {
+        this.replaceBlobItem(blob, a.entry);
+        this.index.set(a.entry.id, a.idx);
+      }
+      for (const t of tombs.values()) {
+        const local = this.index.get(t.id);
+        if (this.findBlobItem(t.id) && (!local || local.ver <= t.ver)) {
+          blob.items = blob.items.filter((i) => i.id !== t.id);
+          this.index.delete(t.id);
+        }
+      }
+      blob.tombstones = [...tombs.values()];
+      // adopt the account share keypair from a remote that has one when we have none
+      if (!blob.accountPrivateKey && remote.accountPrivateKey && remote.accountPublicKey) {
+        let adopt = false;
+        try {
+          // H-A2: the plaintext public key must be the public half of the sealed private key
+          adopt = await this.keyPairMatches(accountKey, remote.accountPrivateKey, remote.accountPublicKey);
+          if (!adopt) warnings.push('account keypair: public key does not match private key, rejected');
+        } catch {
+          warnings.push('account keypair: invalid, ignored');
+        }
+        this.assertGen(g);
+        if (adopt && remote.accountPrivateKey && remote.accountPublicKey) {
+          blob.accountPublicKey = remote.accountPublicKey;
+          blob.accountPrivateKey = remote.accountPrivateKey;
+        }
+      }
+      blob.updatedAt = Math.max(blob.updatedAt, Math.min(remote.updatedAt, now + MAX_SKEW_MS));
+      this.warnings = warnings;
+      await this.storage.saveBlob(blob);
+    });
+  }
+}
+
+export { PassVaultStore as MemoryVaultStore };

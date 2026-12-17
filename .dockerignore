@@ -1,0 +1,8 @@
+node_modules
+.output
+.wxt
+dist-desktop
+dist-web
+src-tauri/target
+core-rs/target
+.git

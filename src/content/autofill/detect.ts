@@ -1,0 +1,360 @@
+/**
+ * Form detection. The heuristics are PURE functions over `FieldLike` (a minimal
+ * element shape) so they run in node tests without a DOM. DOM-touching code
+ * (`toFieldLike`, `findForms`, `isVisible`) is a thin adapter around them.
+ */
+
+import { decideVisible, MIN_OPACITY, type CoverResult } from './visibility';
+
+export type FieldRole =
+  | 'username' | 'password' | 'email' | 'newPassword' | 'otp'
+  | 'ccNumber' | 'ccExp' | 'ccExpMonth' | 'ccExpYear' | 'ccCvv' | 'ccName'
+  | 'name' | 'firstName' | 'middleName' | 'lastName' | 'phone' | 'org'
+  | 'address1' | 'address2' | 'city' | 'state' | 'zip' | 'country' | 'unknown';
+
+export type FormKind = 'login' | 'signup' | 'changePassword' | 'otp' | 'unknown';
+
+/** Minimal element shape the heuristics read. */
+export interface FieldLike {
+  type?: string;
+  autocomplete?: string;
+  name?: string;
+  id?: string;
+  placeholder?: string;
+  ariaLabel?: string;
+  /** Text of an associated <label> / aria-labelledby / preceding text node. */
+  labelText?: string;
+  maxLength?: number;
+}
+
+export interface DetectedForm {
+  kind: FormKind;
+  container: Element;
+  username: HTMLInputElement | null;
+  email: HTMLInputElement | null;
+  password: HTMLInputElement | null;
+  /** extra password inputs: confirm / "new" fields in signup & change flows */
+  newPassword: HTMLInputElement[];
+  otp: HTMLInputElement | null;
+  submit: HTMLElement | null;
+}
+
+// ---------------------------------------------------------------- pure part
+
+const norm = (s: string | undefined): string => (s ?? '').toLowerCase().trim();
+
+/** Joined lowercase haystack of every textual hint. */
+function hints(f: FieldLike): string {
+  return [f.name, f.id, f.placeholder, f.ariaLabel, f.labelText].map(norm).join(' ');
+}
+
+const RE = {
+  otp: /\b(otp|totp|2fa|mfa|verification[ _-]?code|auth(?:enticator)?[ _-]?code|one[ _-]?time|sms[ _-]?code|passcode)\b|one-time|verif(?:y|ication)[ _-]?code/,
+  ccNumber: /card[ _-]?(?:number|no|num)|cc[ _-]?(?:number|num|no)|ccnumber|cardnumber|credit[ _-]?card/,
+  ccExp: /\bexp(?:iry|iration|ire)?[ _-]?(?:date|month|year)?\b|valid[ _-]?(?:thru|through|until)|mm\s*\/\s*yy/,
+  ccCvv: /\b(cvv|cvc|cvv2|csc|cid)\b|security[ _-]?code|card[ _-]?verification/,
+  newPassword: /new[ _-]?pass|confirm[ _-]?pass|pass(?:word)?[ _-]?confirm|re-?type|repeat[ _-]?pass|create[ _-]?pass|choose[ _-]?pass/,
+  password: /pass(?:word|wd|phrase)?|pwd|kennwort|contrase|mot[ _-]?de[ _-]?passe|şifre|sifre|parola/,
+  email: /e-?mail|mail[ _-]?address/,
+  username: /user(?:name|[ _-]?id)?|login|account|uname|handle|identifier|customer[ _-]?id|member|kullan[ıi]c[ıi]/,
+  name: /(?:first|last|full|given|family|sur)[ _-]?name|\bname\b/,
+  ccName: /card[ _-]?holder|name[ _-]?on[ _-]?(?:the[ _-]?)?card|cc[ _-]?name|card[ _-]?name/,
+  ccExpMonth: /exp\w*[ _-]?month|\bmonth\b|\bmm\b/,
+  ccExpYear: /exp\w*[ _-]?year|\byear\b|\byy(?:yy)?\b/,
+  firstName: /first[ _-]?name|given[ _-]?name|\bfname\b|forename/,
+  middleName: /middle[ _-]?name|additional[ _-]?name/,
+  lastName: /last[ _-]?name|family[ _-]?name|sur[ _-]?name|\blname\b/,
+  phone: /phone|mobile|\btel\b|telefon|\bgsm\b/,
+  zip: /\bzip|post(?:al)?[ _-]?code|postcode|posta[ _-]?kodu/,
+  city: /\bcity\b|\btown\b|[sş]ehir/,
+  state: /\bstate\b|province|region|\bcounty\b/,
+  country: /country|\bnation\b|[uü]lke/,
+  org: /company|organi[sz]ation|\borg\b|employer|firma|[sş]irket/,
+  address2: /(?:address|addr|street|adres)[ _-]?(?:line)?[ _-]?(?:2|two)\b|\bapt\b|\bsuite\b|\bunit\b|line[ _-]?2/,
+  address1: /address|street|\baddr\b|adres/,
+} as const;
+
+/** autocomplete tokens may be space-separated, with section-/shipping prefixes. */
+function acTokens(f: FieldLike): string[] {
+  return norm(f.autocomplete).split(/\s+/).filter(Boolean);
+}
+
+const NON_TEXT = ['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'reset', 'range', 'color'];
+
+/**
+ * Classify one field. Order = signal strength:
+ * 1. autocomplete tokens (author intent), 2. input type, 3. name/id/placeholder/
+ * aria-label/label heuristics.
+ */
+export function classifyFieldLike(f: FieldLike): FieldRole {
+  const type = norm(f.type) || 'text';
+  const toks = acTokens(f);
+  const has = (t: string) => toks.includes(t);
+
+  // 1. autocomplete tokens
+  if (has('one-time-code')) return 'otp';
+  if (has('new-password')) return 'newPassword';
+  if (has('current-password')) return 'password';
+  if (has('cc-number')) return 'ccNumber';
+  if (has('cc-exp-month')) return 'ccExpMonth';
+  if (has('cc-exp-year')) return 'ccExpYear';
+  if (has('cc-exp')) return 'ccExp';
+  if (has('cc-csc')) return 'ccCvv';
+  if (has('cc-name') || has('cc-given-name') || has('cc-family-name')) return 'ccName';
+  if (has('username')) return 'username';
+  if (has('email')) return 'email';
+  if (has('given-name')) return 'firstName';
+  if (has('family-name')) return 'lastName';
+  if (has('additional-name')) return 'middleName';
+  if (has('name')) return 'name';
+  if (has('tel') || has('tel-national')) return 'phone';
+  if (has('organization')) return 'org';
+  if (has('address-line2')) return 'address2';
+  if (has('address-line1') || has('street-address')) return 'address1';
+  if (has('address-level2')) return 'city';
+  if (has('address-level1')) return 'state';
+  if (has('postal-code')) return 'zip';
+  if (has('country') || has('country-name')) return 'country';
+
+  // non-text controls never carry credentials
+  if (NON_TEXT.includes(type)) return 'unknown';
+
+  // 2. input type
+  if (type === 'password') {
+    return RE.newPassword.test(hints(f)) ? 'newPassword' : 'password';
+  }
+  if (type === 'email') return 'email';
+  if (type === 'tel') return 'phone';
+
+  // 3. text heuristics (most specific first)
+  const h = hints(f);
+  if (!h.trim()) return 'unknown';
+  if (RE.ccCvv.test(h)) return 'ccCvv';
+  if (RE.ccName.test(h)) return 'ccName';
+  if (RE.ccNumber.test(h)) return 'ccNumber';
+  if (RE.ccExp.test(h)) {
+    if (RE.ccExpMonth.test(h)) return 'ccExpMonth';
+    if (RE.ccExpYear.test(h)) return 'ccExpYear';
+    return 'ccExp';
+  }
+  if (RE.otp.test(h)) return 'otp';
+  if (RE.newPassword.test(h)) return 'newPassword';
+  if (RE.email.test(h)) return 'email';
+  if (RE.phone.test(h)) return 'phone';
+  if (RE.zip.test(h)) return 'zip';
+  if (RE.city.test(h)) return 'city';
+  if (RE.state.test(h)) return 'state';
+  if (RE.country.test(h)) return 'country';
+  if (RE.org.test(h)) return 'org';
+  if (RE.address2.test(h)) return 'address2';
+  if (RE.address1.test(h)) return 'address1';
+  if (RE.firstName.test(h)) return 'firstName';
+  if (RE.middleName.test(h)) return 'middleName';
+  if (RE.lastName.test(h)) return 'lastName';
+  if (RE.username.test(h)) return 'username';
+  if (RE.password.test(h)) return 'password'; // text input styled as "show password"
+  if (RE.name.test(h)) return 'name';
+  // single-digit boxes are a classic split-OTP input
+  if (f.maxLength === 1 && /digit|code|pin/.test(h)) return 'otp';
+  return 'unknown';
+}
+
+/** Pure form-kind decision from the roles present + optional text hints. */
+export function classifyFormKind(
+  roles: readonly FieldRole[],
+  opts: { submitText?: string; formHints?: string } = {},
+): FormKind {
+  const count = (r: FieldRole) => roles.filter((x) => x === r).length;
+  const pw = count('password');
+  const npw = count('newPassword');
+  const text = `${norm(opts.submitText)} ${norm(opts.formHints)}`;
+  const signupText = /sign[ _-]?up|register|create (?:an )?account|join|kay[ıi]t/.test(text);
+  const changeText = /change[ _-]?pass|update[ _-]?pass|reset[ _-]?pass/.test(text);
+
+  if (npw > 0 && pw > 0) return 'changePassword'; // current + new
+  if (changeText && (npw > 0 || pw > 0)) return 'changePassword';
+  if (npw > 0) return 'signup';
+  if (pw >= 2) return 'signup'; // password + confirm typed as plain password
+  if (pw === 1 && signupText) return 'signup';
+  if (pw === 1) return 'login';
+  if (count('otp') > 0) return 'otp';
+  if (count('username') + count('email') > 0 && !signupText) return 'login'; // identifier-first step
+  return 'unknown';
+}
+
+/** Roles filled from card / identity items (not origin-bound; user picks in the menu). */
+export const PROFILE_ROLES: ReadonlySet<FieldRole> = new Set<FieldRole>([
+  'ccNumber', 'ccExp', 'ccExpMonth', 'ccExpYear', 'ccCvv', 'ccName', 'name', 'firstName',
+  'middleName', 'lastName', 'phone', 'org', 'address1', 'address2', 'city', 'state', 'zip',
+  'country', 'email',
+]);
+
+/** Roles worth showing the inline menu on. */
+export function wantsLoginSuggestions(role: FieldRole): boolean {
+  return role === 'username' || role === 'password' || role === 'email';
+}
+
+// ----------------------------------------------------------------- DOM part
+
+export type FillableEl = HTMLInputElement | HTMLSelectElement;
+
+/** Adapt a real element to the pure shape. */
+export function toFieldLike(el: FillableEl): FieldLike {
+  const input = el instanceof HTMLInputElement ? el : null;
+  return {
+    type: el.type,
+    autocomplete: el.getAttribute('autocomplete') ?? '',
+    name: el.name,
+    id: el.id,
+    placeholder: input?.placeholder,
+    ariaLabel: el.getAttribute('aria-label') ?? '',
+    labelText: labelTextFor(el),
+    maxLength: input && input.maxLength > 0 ? input.maxLength : undefined,
+  };
+}
+
+function labelTextFor(el: FillableEl): string {
+  const parts: string[] = [];
+  try {
+    el.labels?.forEach((l) => parts.push(l.textContent ?? ''));
+  } catch { /* detached / unsupported */ }
+  const by = el.getAttribute('aria-labelledby');
+  if (by) {
+    const root = el.getRootNode() as Document | ShadowRoot;
+    for (const id of by.split(/\s+/)) parts.push(root.getElementById?.(id)?.textContent ?? '');
+  }
+  if (parts.every((p) => !p.trim())) {
+    // nearby text: previous sibling
+    parts.push(el.previousElementSibling?.textContent ?? el.previousSibling?.textContent ?? '');
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+export function classifyField(el: FillableEl): FieldRole {
+  return classifyFieldLike(toFieldLike(el));
+}
+
+/** Effective opacity: product over the element and its ancestors (incl. shadow hosts). */
+function effectiveOpacity(el: HTMLElement, view: Window): number {
+  let o = 1;
+  let n: Node | null = el;
+  while (n) {
+    if (n instanceof Element) o *= Number.parseFloat(view.getComputedStyle(n).opacity || '1');
+    n = n.parentNode ?? (n instanceof ShadowRoot ? n.host : null);
+    if (o < MIN_OPACITY) break;
+  }
+  return o;
+}
+
+function coverAt(el: HTMLElement, rect: DOMRect, view: Window): CoverResult {
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  if (x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return 'unknown';
+  const root = el.getRootNode() as Partial<DocumentOrShadowRoot>;
+  const top = (root.elementFromPoint ? root : el.ownerDocument).elementFromPoint?.(x, y);
+  if (!top) return 'unknown';
+  if (top === el || el.contains(top)) return 'self';
+  if ((el instanceof HTMLInputElement || el instanceof HTMLSelectElement) && el.labels && [...el.labels].some((l) => l === top || l.contains(top))) {
+    return 'self';
+  }
+  return 'covered';
+}
+
+/**
+ * Real-DOM visibility: size, opacity, off-screen, clip and "covered by another
+ * element" (elementFromPoint at the center). Decision logic lives in decideVisible.
+ */
+export function isVisible(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  const view = el.ownerDocument.defaultView;
+  if (!view) return false;
+  const cs = view.getComputedStyle(el);
+  const rect = el.getBoundingClientRect();
+  return decideVisible({
+    rect,
+    scrollX: view.scrollX,
+    scrollY: view.scrollY,
+    opacity: effectiveOpacity(el, view),
+    display: cs.display,
+    visibility: cs.visibility,
+    clip: cs.clip,
+    clipPath: cs.clipPath,
+    cover: coverAt(el, rect, view),
+  });
+}
+
+function collect<T extends Element>(root: ParentNode, sel: string, out: T[]): T[] {
+  root.querySelectorAll<T>(sel).forEach((i) => out.push(i));
+  root.querySelectorAll('*').forEach((host) => {
+    const sr = host.shadowRoot; // null for closed roots
+    if (sr) collect(sr, sel, out);
+  });
+  return out;
+}
+
+/** Collect inputs under root, descending into open shadow roots. */
+export function collectInputs(root: ParentNode): HTMLInputElement[] {
+  return collect<HTMLInputElement>(root, 'input', []);
+}
+
+/** Inputs + selects (card expiry, country, state) for card/identity fills. */
+export function collectProfileFields(root: ParentNode): FillableEl[] {
+  return collect<FillableEl>(root, 'input, select', []);
+}
+
+/** Group fields into forms (explicit <form>, else per shadow host / page). */
+export function findForms(root: ParentNode): DetectedForm[] {
+  const fallback: Element =
+    (root as Document).documentElement ?? (root as ShadowRoot).host ?? (root as Element);
+  const groups = new Map<Element, HTMLInputElement[]>();
+  for (const input of collectInputs(root)) {
+    const rn = input.getRootNode();
+    const loose = rn instanceof ShadowRoot ? rn.host : fallback;
+    const key = input.form ?? input.closest('form') ?? loose;
+    const arr = groups.get(key) ?? [];
+    arr.push(input);
+    groups.set(key, arr);
+  }
+
+  const forms: DetectedForm[] = [];
+  for (const [container, inputs] of groups) {
+    const form = buildForm(container, inputs);
+    if (form) forms.push(form);
+  }
+  return forms;
+}
+
+function buildForm(container: Element, inputs: HTMLInputElement[]): DetectedForm | null {
+  const roles = inputs.filter(isVisible).map((i) => ({ i, role: classifyField(i) }));
+  const pick = (r: FieldRole) => roles.find((x) => x.role === r)?.i ?? null;
+
+  const password = pick('password');
+  const newPassword = roles.filter((x) => x.role === 'newPassword').map((x) => x.i);
+  const otp = pick('otp');
+  const email = pick('email');
+  const username = pick('username') ?? email;
+  if (!password && !newPassword.length && !otp && !username) return null;
+
+  const submit = findSubmit(container, roles.map((x) => x.i));
+  const kind = classifyFormKind(
+    roles.map((x) => x.role),
+    {
+      submitText: submit?.textContent ?? (submit as HTMLInputElement | null)?.value,
+      formHints: [container.id, container.getAttribute('name'), container.getAttribute('action')].join(' '),
+    },
+  );
+  if (kind === 'unknown') return null;
+  return { kind, container, username, email, password, newPassword, otp, submit };
+}
+
+/** Submit guess: explicit submit control, else first visible button after the last input. */
+export function findSubmit(container: Element, inputs: HTMLInputElement[]): HTMLElement | null {
+  const q = container.querySelector<HTMLElement>('button[type="submit"], input[type="submit"]');
+  if (q) return q;
+  const buttons = [...container.querySelectorAll<HTMLElement>('button, [role="button"]')].filter(isVisible);
+  const last = inputs[inputs.length - 1];
+  const after = last
+    ? buttons.find((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    : undefined;
+  return after ?? buttons[0] ?? null;
+}

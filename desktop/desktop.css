@@ -1,0 +1,9 @@
+html, body { margin: 0; height: 100%; }
+/* Desktop: fill the window instead of the 360px popup column; keep content readable on wide windows. */
+#app, #app > div { height: 100%; }
+#app .app { width: 100%; max-width: none; height: 100vh; min-height: 0; max-height: none; }
+#app .screen { max-height: none; height: 100vh; }
+#app .scroll > *, #app .chips, #app .bar { width: 100%; max-width: 720px; margin-inline: auto; }
+#app .bar { box-sizing: border-box; }
+#app .dock { justify-content: center; gap: 12px; }
+#pv-settings { position: fixed; right: 12px; bottom: 56px; z-index: 10; }
