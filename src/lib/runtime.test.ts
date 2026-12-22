@@ -7,5 +7,6 @@ describe('detectRuntime', () => {
     expect(detectRuntime(undefined, undefined)).toBe('extension');
     expect(detectRuntime('passvault-desktop', undefined)).toBe('desktop');
     expect(detectRuntime('passvault-desktop', '1')).toBe('web');
+    expect(detectRuntime('passvault-desktop', undefined, '1')).toBe('ios');
   });
 });

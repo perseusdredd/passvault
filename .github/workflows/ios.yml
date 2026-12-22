@@ -1,0 +1,83 @@
+name: iOS
+on:
+  push:
+    paths: ['ios/**', 'desktop/**', 'src/**', 'web/web.css', 'package-lock.json', '.github/workflows/ios.yml']
+  workflow_dispatch: # also uploads to TestFlight
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx vitest run ios
+      - run: npm run ios:build
+      - run: brew install xcodegen
+      - run: cd ios && xcodegen
+      - name: Test in the simulator
+        run: |
+          set -o pipefail
+          DEVICE=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild test -project ios/PassVault.xcodeproj -scheme PassVault -destination "id=$DEVICE" CODE_SIGNING_ALLOWED=NO | tail -150
+  archive:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run ios:build
+      - run: brew install xcodegen
+      - run: cd ios && xcodegen
+      - name: Archive
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID || '0000000000' }}
+        # Ad-hoc signed: keeps the entitlements without needing a registered device. The export below signs for real.
+        run: |
+          set -o pipefail
+          xcodebuild archive -project ios/PassVault.xcodeproj -scheme PassVault -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/PassVault.xcarchive" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES | tail -60
+          APP="$RUNNER_TEMP/PassVault.xcarchive/Products/Applications/PassVault.app"
+          codesign -d --entitlements - "$APP" "$APP/PlugIns/AutoFill.appex"
+          codesign -d --entitlements - --xml "$APP/PlugIns/AutoFill.appex" | grep -q autofill-credential-provider
+      - run: tar -C "$RUNNER_TEMP" -cf PassVault.tar PassVault.xcarchive # tar keeps the signature and file modes
+      - uses: actions/upload-artifact@v4
+        with: { name: archive, path: PassVault.tar, retention-days: 1 }
+  testflight:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [test, archive]
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: archive }
+      - run: tar -C "$RUNNER_TEMP" -xf PassVault.tar
+      - name: Upload to TestFlight
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          KEY="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$KEY"' EXIT
+          (umask 077; printf '%s' "$KEY_P8" > "$KEY")
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$TEAM</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/PassVault.xcarchive" -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"

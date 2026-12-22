@@ -1,0 +1,76 @@
+# xcodegen spec: the .xcodeproj, Info.plist and entitlements files are generated, not committed.
+name: PassVault
+options:
+  bundleIdPrefix: com.numanbayram
+  deploymentTarget: { iOS: "18.0" }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  PassVault:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+      - { path: ../dist-ios, type: folder, buildPhase: resources }
+    dependencies: [{ target: AutoFill }]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.numanbayram.passvault
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: PassVault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSFaceIDUsageDescription: "Kasanın kilidini açmak için / To unlock your vault"
+        NSCameraUsageDescription: "Kayda fotoğraf eklemek için / To attach a photo to an item"
+    entitlements:
+      path: App/App.entitlements
+      properties: &shared
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+        # the team id, not $(AppIdentifierPrefix): that one is empty until a profile exists (CI signs at export)
+        keychain-access-groups: ["$(DEVELOPMENT_TEAM).com.numanbayram.passvault.shared"]
+  AutoFill:
+    type: app-extension
+    platform: iOS
+    sources: [AutoFill, Shared]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.numanbayram.passvault.autofill
+    info:
+      path: AutoFill/Info.plist
+      properties:
+        CFBundleDisplayName: PassVault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSFaceIDUsageDescription: "Parolanı doldurmak için / To fill your password"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController
+          NSExtensionAttributes:
+            ASCredentialProviderExtensionShowsConfigurationUI: true
+            ASCredentialProviderExtensionCapabilities:
+              ProvidesPasswords: true
+              ProvidesOneTimeCodes: true
+    entitlements:
+      path: AutoFill/AutoFill.entitlements
+      properties: *shared
+  PassVaultTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{ target: PassVault }]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+schemes:
+  PassVault:
+    build: { targets: { PassVault: all } }
+    test: { targets: [PassVaultTests] }
+    archive: { config: Release }

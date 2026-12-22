@@ -1,0 +1,6 @@
+PassVault.xcodeproj/
+*.xcarchive/
+App/Info.plist
+AutoFill/Info.plist
+*.entitlements
+build/

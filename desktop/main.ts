@@ -11,11 +11,12 @@ await installChromeShim();
 // Imports after the shim: these modules read `chrome` at call time, but keep the order explicit.
 const [{ startBackground }, { mount: mountPopup }] = await Promise.all([import('@/background'), import('@/popup/mount')]);
 const invoke = (globalThis as unknown as { __TAURI_INTERNALS__?: { invoke(cmd: string, args?: object): Promise<unknown> } }).__TAURI_INTERNALS__?.invoke;
-await startBackground({
+const ios = !!document.documentElement.dataset.pvIos; // same bridge, answered by Swift (ios/App/Bridge.swift)
+export const { store } = await startBackground({
   // web app (served by the sync server): its CSP allows only same-origin requests, so breach checks go through the server
   ...(document.documentElement.dataset.pvWeb ? { hibpRangeUrl: '/v1/hibp/range/' } : {}),
   // Daily encrypted backup (Documents\PassVault Backups); a failure must never break unlocking.
-  onUnlocked: invoke
+  onUnlocked: ios ? () => { window.dispatchEvent(new Event('pv:unlocked')); } : invoke
     ? (store, pw) => void runDailyBackup(pw, { store, today: localDay(), write: (name, data) => invoke('write_backup', { name, data }) })
       .catch((e) => console.error('backup failed', e))
     : undefined,
@@ -35,7 +36,7 @@ if (invoke) window.addEventListener('keydown', (e) => { if (isReloadKey(e)) e.pr
 if (invoke) window.addEventListener('contextmenu', (e) => { if (!wantsContextMenu(e.target, String(window.getSelection() ?? ''))) e.preventDefault(); }, true);
 
 // Show/hide hotkey chosen in Settings (default Ctrl+Shift+Space); another app may own it, then only the tray works.
-if (invoke) void invoke('set_hotkey', { accel: localStorage.getItem(HOTKEY_KEY) ?? DEFAULT_HOTKEY }).catch((e) => console.warn('hotkey not registered', e));
+if (invoke && !ios) void invoke('set_hotkey', { accel: localStorage.getItem(HOTKEY_KEY) ?? DEFAULT_HOTKEY }).catch((e) => console.warn('hotkey not registered', e));
 
 const host = document.getElementById('app')!;
 const views = [document.createElement('div'), document.createElement('div')] as const;

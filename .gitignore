@@ -15,6 +15,7 @@ scratch/
 dist-desktop/
 docs/AUTOPILOT.watchdog
 dist-web/
+dist-ios/
 # local-only notes (not published)
 docs/AUTOPILOT.md
 docs/AUTOPILOT.lock

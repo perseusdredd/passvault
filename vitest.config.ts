@@ -12,7 +12,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'desktop/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'desktop/**/*.test.ts', 'ios/**/*.test.ts'],
     testTimeout: 20000, // Argon2/PBKDF2-heavy tests are slow on loaded machines
   },
 });

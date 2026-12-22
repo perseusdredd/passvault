@@ -18,6 +18,7 @@
     "core:build": "cd core-rs && wasm-pack build --release --target web --out-dir pkg && cd .. && node scripts/embed-wasm.mjs",
     "desktop:dev": "vite -c desktop/vite.config.ts",
     "desktop:build": "vite build -c desktop/vite.config.ts",
+    "ios:build": "vite build -c ios/web/vite.config.ts",
     "a11y": "node scripts/a11y-audit.mjs",
     "perf": "node scripts/perf-popup.mjs"
   },

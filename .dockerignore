@@ -3,6 +3,8 @@ node_modules
 .wxt
 dist-desktop
 dist-web
+dist-ios
+ios
 src-tauri/target
 core-rs/target
 .git
