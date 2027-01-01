@@ -20,6 +20,24 @@ final class ScreensTests: XCTestCase {
         element.tap()
     }
 
+    /// A slow simulator drops taps during an animation: try until the tab is really selected.
+    private func open(_ tab: String) {
+        let button = app.tabBars.buttons[tab]
+        for _ in 0..<5 {
+            tap(button)
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: button)], timeout: 4) == .completed { return }
+        }
+        XCTFail("tab \(tab) did not open")
+    }
+
+    /// Long forms build their rows while scrolling.
+    private func scroll(to element: XCUIElement) {
+        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        for _ in 0..<12 where !(element.exists && element.isHittable && element.frame.maxY < 780) {
+            low.press(forDuration: 0.05, thenDragTo: low.withOffset(CGVector(dx: 0, dy: -260)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+    }
+
     /// Scrolls the field between the bars and the keyboard, then types once it really has the focus.
     private func type(_ text: String, into element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(element.waitForExistence(timeout: 20), "missing: \(element)", file: file, line: line)
@@ -64,17 +82,17 @@ final class ScreensTests: XCTestCase {
         picture("07-detail-shown")
         app.navigationBars.buttons.firstMatch.tap()
 
-        tap(app.tabBars.buttons["Üreteç"])
+        open("Üreteç")
         XCTAssertTrue(app.staticTexts["generated"].waitForExistence(timeout: 20))
         picture("08-generator")
         tap(app.buttons["Parola cümlesi"])
         picture("09-generator-words")
 
-        tap(app.tabBars.buttons["Denetim"])
+        open("Denetim")
         XCTAssertTrue(app.staticTexts["Forum"].firstMatch.waitForExistence(timeout: 20))
         picture("10-audit")
 
-        tap(app.tabBars.buttons["Diğer"])
+        open("Diğer")
         XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 20))
         picture("11-more")
         app.swipeUp()
@@ -89,7 +107,7 @@ final class ScreensTests: XCTestCase {
         picture("14-account")
         app.navigationBars.buttons.firstMatch.tap()
 
-        tap(app.tabBars.buttons["Kasa"])
+        open("Kasa")
         tap(app.buttons["Kasayı kilitle"])
         type("yanlis", into: app.secureTextFields["Ana parola"])
         tap(app.buttons["Kilidi aç"])
@@ -122,11 +140,11 @@ final class ScreensTests: XCTestCase {
         launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
         createVault()
         addLogin("GitHub", "ada", "123456", "github.com", code: "GEZDGNBVGY3TQOJQ")
-        tap(app.tabBars.buttons["Diğer"])
-        for _ in 0..<5 where !app.buttons["theme"].isHittable { app.swipeUp() }
+        open("Diğer")
+        scroll(to: app.buttons["theme"])
         tap(app.buttons["theme"])
         tap(app.buttons["Koyu"])
-        tap(app.tabBars.buttons["Kasa"])
+        open("Kasa")
         tap(app.staticTexts["GitHub"])
         XCTAssertTrue(app.staticTexts["ada"].waitForExistence(timeout: 20))
         picture("20-dark-detail")
@@ -138,13 +156,13 @@ final class ScreensTests: XCTestCase {
         // pictures first: the audit itself can leave a screen that takes no taps
         let tabs = ["Kasa", "Üreteç", "Denetim", "Diğer"]
         for (index, tab) in tabs.enumerated() {
-            tap(app.tabBars.buttons[tab])
+            open(tab)
             _ = app.staticTexts["missing"].waitForExistence(timeout: 2)
             picture("2\(index + 2)-dark-\(tab)")
         }
         var issues: [String] = []
         for tab in tabs.reversed() {
-            tap(app.tabBars.buttons[tab])
+            open(tab)
             try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
                 issues.append("\(tab): \(issue.compactDescription) | \(issue.element?.debugDescription.prefix(160) ?? "")")
                 return true
@@ -160,7 +178,7 @@ final class ScreensTests: XCTestCase {
     func testFaceID() throws {
         launch()
         createVault()
-        tap(app.tabBars.buttons["Diğer"])
+        open("Diğer")
         let toggle = app.switches["biometrics"]
         try XCTSkipUnless(toggle.waitForExistence(timeout: 10), "no face enrolled in this simulator")
         toggle.switches.firstMatch.tap()
@@ -169,7 +187,7 @@ final class ScreensTests: XCTestCase {
         allowFaceID()
         picture("30-faceid-on")
         XCTAssertTrue(app.secureTextFields["Ana parola"].waitForNonExistence(timeout: 20))
-        app.swipeUp()
+        scroll(to: app.buttons["Şimdi kilitle"])
         tap(app.buttons["Şimdi kilitle"])
         tap(app.buttons["Face ID ile aç"])
         allowFaceID()
