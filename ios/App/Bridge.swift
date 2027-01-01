@@ -10,6 +10,8 @@ import WebKit
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var webView: WKWebView?
     private var copied: Int?
+    /// "ready", "failed" and "locked" from ios/web/main.ts
+    var onCore: ((_ command: String, _ message: String) -> Void)?
 
     /// The message is what the page sees as the rejection reason.
     private struct Refusal: Error { let message: String }
@@ -36,13 +38,9 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         case "save_store":
             try Data(text(args, "data").utf8).write(to: Self.vaultFile(), options: .atomic)
         case "write_clipboard":
-            // not to other devices, and gone after 3 minutes even if the app is closed before its own timer
-            UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: try text(args, "text")]],
-                                          options: [.localOnly: true, .expirationDate: Date(timeIntervalSinceNow: 180)])
-            copied = UIPasteboard.general.changeCount
+            copy(try text(args, "text"), for: 180)
         case "clear_clipboard":
-            if copied == UIPasteboard.general.changeCount { UIPasteboard.general.items = [] } // something copied since then is not ours
-            copied = nil
+            clearClipboard()
         case "idle_state":
             return [0, false, 0] // the page locks by wall clock when it becomes visible again
         case "open_url":
@@ -61,6 +59,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             }
         case "autofill_update":
             try await updateAutofill(Data(text(args, "entries").utf8))
+        case "ready", "failed", "locked":
+            onCore?(command, args["message"] as? String ?? "")
         case "print":
             guard let webView else { return nil }
             let printer = UIPrintInteractionController.shared
@@ -72,14 +72,34 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         return nil
     }
 
+    /// Not to other devices; iOS removes it after `seconds` (0: never) even when the app is closed.
+    func copy(_ text: String, for seconds: Int) {
+        var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
+        if seconds > 0 { options[.expirationDate] = Date(timeIntervalSinceNow: TimeInterval(seconds)) }
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: text]], options: options)
+        copied = UIPasteboard.general.changeCount
+    }
+
+    func clearClipboard() {
+        if copied == UIPasteboard.general.changeCount { UIPasteboard.general.items = [] } // something copied since then is not ours
+        copied = nil
+    }
+
     private func text(_ args: [String: Any], _ name: String) throws -> String {
         guard let value = args[name] as? String else { throw Refusal(message: "invalid") }
         return value
     }
 
+    private static var vaultName: String {
+        #if DEBUG
+        if let name = UserDefaults.standard.string(forKey: "vaultFile") { return name } // UI tests: a vault of their own
+        #endif
+        return "vault.json"
+    }
+
     /// The encrypted vault, as the desktop app stores it.
     private static func vaultFile() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appending(path: "vault.json")
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appending(path: vaultName)
     }
 
     /// Turning PassVault on in iOS settings is the opt-in: until then no copy leaves the vault.

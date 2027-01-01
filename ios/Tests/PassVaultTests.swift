@@ -1,4 +1,4 @@
-import WebKit
+import UIKit
 import XCTest
 @testable import PassVault
 
@@ -23,28 +23,32 @@ final class PassVaultTests: XCTestCase {
         XCTAssertFalse(entry.sites[1].matches("b.a.test"))
     }
 
-    /// The bundled UI starts, has Web Crypto (needs a secure context) and creates a vault that reaches the file on disk.
+    /// The bundled core starts, has Web Crypto (needs a secure context) and creates a vault that reaches the file on disk.
     @MainActor
-    func testWebAppCreatesAndSavesAVault() async throws {
-        let controller = WebAppController()
+    func testCoreCreatesAndOpensAVault() async throws {
+        let model = AppModel()
         let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = controller
+        window.addSubview(model.engine.webView)
         window.makeKeyAndVisible()
-        var ready = false
-        for _ in 0..<120 where !ready {
-            try await Task.sleep(for: .milliseconds(500))
-            ready = (try? await controller.webView.evaluateJavaScript("!!document.querySelector('#app button')")) as? Bool == true
-        }
-        XCTAssertTrue(ready, "the UI did not render")
-        let result = try await controller.webView.callAsyncJavaScript("""
-        const rpc = (method, payload) => chrome.runtime.sendMessage({ __passvault: true, method, payload });
-        const made = await rpc('vault.create', { masterPassword: 'correct horse battery' });
-        await rpc('vault.lock', {});
-        const wrong = await rpc('vault.unlock', { masterPassword: 'nope' });
-        const right = await rpc('vault.unlock', { masterPassword: 'correct horse battery' });
-        const stored = await window.__TAURI_INTERNALS__.invoke('load_store');
-        return JSON.stringify({ secure: isSecureContext, made: made.ok, wrong: wrong.ok, right: right.ok, saved: stored.includes('pv:blob') });
-        """, contentWorld: .page) as? String
-        XCTAssertEqual(result, #"{"secure":true,"made":true,"wrong":false,"right":true,"saved":true}"#)
+        for _ in 0..<120 where model.phase == .starting { try await Task.sleep(for: .milliseconds(500)) }
+        XCTAssertEqual(model.phase, .onboarding)
+        XCTAssertEqual(model.t("ios.vault"), "Kasa")
+        let made: Created = try await model.call("vault.create", ["masterPassword": "correct horse battery"])
+        XCTAssertTrue(made.ok)
+        model.didUnlock()
+        var draft: Draft = try await model.call("ui.newDraft", ["type": "login"])
+        draft.title = "Örnek"
+        let saved: SaveResult = try await model.call("ui.save", ["draft": JSONSerialization.jsonObject(with: JSONEncoder().encode(draft))])
+        XCTAssertNotNil(saved.id)
+        await model.lock()
+        XCTAssertEqual(model.phase, .locked)
+        do {
+            let _: Unlocked = try await model.call("ui.unlock", ["password": "nope"])
+            XCTFail("a wrong password opened the vault")
+        } catch { XCTAssertEqual(error.localizedDescription, "Ana parola yanlış.") }
+        let opened: Unlocked = try await model.call("ui.unlock", ["password": "correct horse battery"])
+        XCTAssertEqual(opened.failed, 1)
+        let list: ItemList = try await model.call("ui.list")
+        XCTAssertEqual(list.groups.flatMap(\.items).map(\.title), ["Örnek"])
     }
 }

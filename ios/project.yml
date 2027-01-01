@@ -31,7 +31,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSFaceIDUsageDescription: "Kasanın kilidini açmak için / To unlock your vault"
-        NSCameraUsageDescription: "Kayda fotoğraf eklemek için / To attach a photo to an item"
+        NSCameraUsageDescription: "2FA karekodunu okumak için / To scan a 2FA QR code"
     entitlements:
       path: App/App.entitlements
       properties: &shared
@@ -70,8 +70,15 @@ targets:
     dependencies: [{ target: PassVault }]
     settings:
       GENERATE_INFOPLIST_FILE: YES
+  PassVaultUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: PassVault }]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
 schemes:
   PassVault:
     build: { targets: { PassVault: all } }
-    test: { targets: [PassVaultTests] }
+    test: { targets: [PassVaultTests, PassVaultUITests] }
     archive: { config: Release }

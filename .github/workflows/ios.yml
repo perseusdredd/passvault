@@ -1,7 +1,7 @@
 name: iOS
 on:
   push:
-    paths: ['ios/**', 'desktop/**', 'src/**', 'web/web.css', 'package-lock.json', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'desktop/**', 'src/**', 'package-lock.json', '.github/workflows/ios.yml']
   workflow_dispatch: # also uploads to TestFlight
 permissions:
   contents: read
@@ -9,6 +9,9 @@ jobs:
   test:
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { suite: [PassVaultTests, PassVaultUITests] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,7 +25,14 @@ jobs:
         run: |
           set -o pipefail
           DEVICE=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild test -project ios/PassVault.xcodeproj -scheme PassVault -destination "id=$DEVICE" CODE_SIGNING_ALLOWED=NO | tail -150
+          xcodebuild test -project ios/PassVault.xcodeproj -scheme PassVault -destination "id=$DEVICE" \
+            -only-testing:${{ matrix.suite }} -resultBundlePath "$RUNNER_TEMP/tests.xcresult" CODE_SIGNING_ALLOWED=NO | grep -E "error:|warning: .*swift|Test Case|Executed|FAILED|SUCCEEDED" | sort -u | tail -150
+      - name: Screenshots
+        if: always() && matrix.suite == 'PassVaultUITests'
+        run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/tests.xcresult" --output-path screens
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite == 'PassVaultUITests'
+        with: { name: screens, path: screens, retention-days: 3 }
   archive:
     runs-on: macos-26
     timeout-minutes: 45
