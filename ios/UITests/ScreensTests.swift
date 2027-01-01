@@ -119,31 +119,36 @@ final class ScreensTests: XCTestCase {
 
     /// Dark mode with large text, plus Apple's accessibility audit as a report ("audit" attachment).
     func testDarkLargeTextAndAccessibility() throws {
-        XCUIDevice.shared.appearance = .dark
-        defer { XCUIDevice.shared.appearance = .light }
         launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
         createVault()
         addLogin("GitHub", "ada", "123456", "github.com", code: "GEZDGNBVGY3TQOJQ")
-        var issues: [String] = []
-        func look(_ name: String) throws {
-            picture(name)
-            try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
-                issues.append("\(name): \(issue.compactDescription) | \(issue.element?.debugDescription.prefix(160) ?? "")")
-                return true
-            }
-        }
-        try look("20-dark-list")
+        tap(app.tabBars.buttons["Diğer"])
+        for _ in 0..<5 where !app.buttons["theme"].isHittable { app.swipeUp() }
+        tap(app.buttons["theme"])
+        tap(app.buttons["Koyu"])
+        tap(app.tabBars.buttons["Kasa"])
         tap(app.staticTexts["GitHub"])
         XCTAssertTrue(app.staticTexts["ada"].waitForExistence(timeout: 20))
-        try look("21-dark-detail")
+        picture("20-dark-detail")
         tap(app.buttons["Düzenle"])
         XCTAssertTrue(app.textFields["title"].waitForExistence(timeout: 20))
-        try look("22-dark-editor")
+        picture("21-dark-editor")
         tap(app.buttons["Vazgeç"])
-        for (index, tab) in ["Üreteç", "Denetim", "Diğer"].enumerated() {
+        tap(app.buttons["BackButton"])
+        // pictures first: the audit itself can leave a screen that takes no taps
+        let tabs = ["Kasa", "Üreteç", "Denetim", "Diğer"]
+        for (index, tab) in tabs.enumerated() {
             tap(app.tabBars.buttons[tab])
             _ = app.staticTexts["missing"].waitForExistence(timeout: 2)
-            try look("2\(index + 3)-dark-\(tab)")
+            picture("2\(index + 2)-dark-\(tab)")
+        }
+        var issues: [String] = []
+        for tab in tabs.reversed() {
+            tap(app.tabBars.buttons[tab])
+            try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
+                issues.append("\(tab): \(issue.compactDescription) | \(issue.element?.debugDescription.prefix(160) ?? "")")
+                return true
+            }
         }
         let report = XCTAttachment(string: issues.joined(separator: "\n"))
         report.name = "audit"

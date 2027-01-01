@@ -95,6 +95,7 @@ struct MoreView: View {
                 Text(model.t("themeLight")).tag("light")
                 Text(model.t("themeDark")).tag("dark")
             } label: { Label(model.t("theme"), systemImage: "circle.lefthalf.filled") }
+                .accessibilityIdentifier("theme")
             Picker(selection: Binding { settings.locale } set: { set("locale", $0) }) {
                 Text("Türkçe").tag("tr")
                 Text("English").tag("en")

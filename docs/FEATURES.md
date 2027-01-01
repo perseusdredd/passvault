@@ -136,7 +136,7 @@ Measured with `npm run perf` (`scripts/perf-popup.mjs`: built extension in headl
 - First screen is "Hesabınla giriş yap" (email + master password + Secret Key); the server field defaults to the page's own origin.
 - The encrypted vault lives in the browser's localStorage of that origin; the "background" runs inside the page, so closing the app locks the vault.
 - Offline: a service worker (`web/sw.ts`, rules in `src/lib/swRules.ts`) precaches this build's files; index/icons are network-first (updates arrive on the next launch), hashed assets cache-first, `/v1/` API calls are never cached. Without network the vault opens and unlocks; sync shows its error.
-- **No autofill on iOS**: a web app cannot fill passwords into other apps or Safari pages (that needs a native iOS app with an AutoFill Credential Provider extension). Copy from the app instead.
+- **No autofill on iOS**: a web app cannot fill passwords into other apps or Safari pages (use the native iOS app, see "Native iOS app" below). Copy from the web app instead.
 - Not available on the web build: Windows Hello quick unlock, daily backup file (desktop only), clipboard clearing depends on iOS allowing a write after the timer (may not clear), email-alias providers are blocked by `connect-src 'self'`. The HIBP breach check works through the server's proxy `GET /v1/hibp/range/<5 hex>` (only the prefix is forwarded, 1 h cache, 300/min per IP; `server/hibp.ts`).
 
 ## 16. Security review, night 2 (2026-12-17, task 48)
@@ -197,3 +197,14 @@ Reviewed: Watchtower ignore list, passkey rpId check, desktop clipboard write, I
 - Also (tasks 97-101): Home/End in the list, Esc steps back from sub-screens (to Watchtower when the item came from there), Ctrl+E edits the open item; the Watchtower ignore list forgets deleted items; after unlocking, a red banner says how many wrong master passwords were tried since the last unlock (unlock throttle counter, this browser session).
 - Clipboard (task 102): locking the vault clears a copied secret that is still waiting for its timed clear; without a pending copy the clipboard is left alone.
 - Copy feedback (tasks 103-104): list copy notices say when the clipboard clears; Settings shows the clear time readably ("45 sn", "Hiçbir zaman").
+
+## Native iOS app (2027-01-01)
+
+- Every screen is SwiftUI (`ios/App`): vault list, item detail and editor, generator, security audit, account and sync, import/export, trash, tags, passkeys, shared items, Emergency Kit. No page of the web UI is in the app.
+- Encryption, storage, sync and audit are the same TypeScript core as on the other platforms. It runs in a web view that shows nothing (`ios/App/Engine.swift`) and answers JSON calls (`ios/web/api.ts`). Items are merged in the core on save, so passkeys, attachments and history never pass through the screens' item model.
+- Face ID / Touch ID: the master password is sealed with a Keychain secret that needs the biometric on every read and dies when the enrolled face or finger changes.
+- Auto-lock by wall clock on return to the app; a cover hides the screen in the app switcher; copied secrets stay on the device, expire after the clipboard setting, and are cleared on lock.
+- AutoFill extension (`ios/AutoFill`): passwords, one-time codes, and passkeys (sign in and create), each after Face ID. A new passkey waits in the Keychain and moves into the vault at the next unlock.
+- 2FA codes: scan with the camera, read from a photo, or paste.
+- Tests: `ios/Tests` (unit) and `ios/UITests` (a walk through the app that keeps screenshots, dark mode with an accessibility audit, Face ID in the simulator); both run in CI.
+- Not checked on a real iPhone yet: AutoFill in Safari and apps, passkeys with real sites, the camera scanner.
