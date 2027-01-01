@@ -20,8 +20,20 @@ final class ScreensTests: XCTestCase {
         element.tap()
     }
 
+    /// Scrolls the field between the bars and the keyboard, then types once it really has the focus.
     private func type(_ text: String, into element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        tap(element, file: file, line: line)
+        XCTAssertTrue(element.waitForExistence(timeout: 20), "missing: \(element)", file: file, line: line)
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        for _ in 0..<6 {
+            let y = element.frame.midY
+            if y > 130, y < 480 { break }
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: y > 480 ? -150 : 150)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        let focus = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<3 {
+            element.tap()
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focus, object: element)], timeout: 4) == .completed { break }
+        }
         element.typeText(text)
     }
 
@@ -170,16 +182,14 @@ final class ScreensTests: XCTestCase {
 
     private func addLogin(_ title: String, _ user: String, _ password: String, _ site: String, code: String? = nil, shot: String? = nil) {
         tap(app.buttons["new"])
+        if !app.buttons["Hesap"].waitForExistence(timeout: 5) { app.buttons["new"].tap() } // tapped during an animation
         tap(app.buttons["Hesap"])
         type(title, into: app.textFields["title"])
         type(user, into: app.textFields["field-username"])
         type(password, into: app.secureTextFields["Parola"])
         if let shot { picture(shot) }
         type(site, into: app.textFields["Web sitesi"])
-        if let code {
-            app.swipeUp()
-            type(code, into: app.secureTextFields["Tek kullanımlık parola (TOTP)"])
-        }
+        if let code { type(code, into: app.secureTextFields["Tek kullanımlık parola (TOTP)"]) }
         tap(app.buttons["save"])
         XCTAssertTrue(app.staticTexts[user].firstMatch.waitForExistence(timeout: 20))
         tap(app.buttons["BackButton"]) // a new item opens; back to the list
