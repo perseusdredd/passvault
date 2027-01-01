@@ -5,7 +5,8 @@ struct UnlockView: View {
     @State private var password = ""
     @State private var error: String?
     @State private var busy = false
-    @State private var asked = false
+    @State private var away = false
+    @Environment(\.scenePhase) private var scene
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -34,12 +35,21 @@ struct UnlockView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .task {
-            // once per lock, and only in front: the prompt would fail behind another app
-            guard !asked else { return }
-            asked = true
-            if model.biometricsOn, model.biometryKey != nil, UIApplication.shared.applicationState == .active { biometrics() } else { focused = !model.biometricsOn }
+        .onAppear {
+            // not right after the user locked the vault: Face ID would open it again at once
+            if model.lockedByHand { return }
+            prompt()
         }
+        .onChange(of: scene) {
+            if scene == .background { away = true } else if scene == .active, away {
+                away = false
+                prompt()
+            }
+        }
+    }
+
+    private func prompt() {
+        if !model.biometricsOn { focused = true } else if model.biometryKey != nil, UIApplication.shared.applicationState == .active { biometrics() }
     }
 
     private func unlock() { enter("ui.unlock", ["password": password]) }

@@ -76,6 +76,7 @@ struct MoreView: View {
                         }
                     }
                 }) { Label(model.t(model.biometryKey ?? "ios.faceId"), systemImage: model.biometryKey == "ios.touchId" ? "touchid" : "faceid") }
+                    .accessibilityIdentifier("biometrics")
             }
             Picker(selection: Binding { settings.autoLockMinutes } set: { set("autoLockMinutes", $0) }) {
                 ForEach(settings.autoLockOptions) { Text($0.label).tag($0.value) }

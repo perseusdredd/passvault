@@ -19,7 +19,7 @@ struct DetailView: View {
                 header(item)
                 if item.hasOtp { Section { TotpRow(id: id) } }
                 ForEach(item.sections) { section in
-                    Section(section.title) { ForEach(section.rows) { LineRow(line: $0) } }
+                    Section { ForEach(section.rows) { LineRow(line: $0) } } header: { if !section.title.isEmpty { Text(section.title) } }
                 }
                 if !item.sites.isEmpty { Section { ForEach(item.sites) { LineRow(line: $0) } } }
                 if let key = item.passkey {

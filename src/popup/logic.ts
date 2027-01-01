@@ -171,7 +171,7 @@ export type GroupBy = 'alpha' | 'type' | 'none' | 'flat';
 
 export function groupLetter(title: string): string {
   const c = title.trim().charAt(0).toUpperCase();
-  return /[A-Z]/.test(c) ? c : '#';
+  return /\p{L}/u.test(c) ? c : '#'; // any alphabet: Ö, Ş and İ get their own group
 }
 
 /** Favorites float to the top as their own group; the rest follow `by`. */

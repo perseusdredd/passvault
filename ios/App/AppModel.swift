@@ -15,6 +15,7 @@ final class AppModel {
     private(set) var revision = 0
     private(set) var toast: String?
     private(set) var biometricsOn = false
+    private(set) var lockedByHand = false
     var tab = Tab.vault
     /// The new vault's Secret Key, until the user says it is written down.
     var newSecretKey: String?
@@ -97,11 +98,13 @@ final class AppModel {
 
     func didUnlock(failed: Int = 0) {
         lastTouch = Date()
+        lockedByHand = false
         phase = .unlocked
         if failed > 0 { show(t("unlock.failedSince", ["n": failed])) }
     }
 
     func lock() async {
+        lockedByHand = true // before the core says "locked" and the unlock screen appears
         let _: Empty? = try? await engine.call("ui.lock", [:])
         didLock()
     }

@@ -25,8 +25,12 @@ jobs:
         run: |
           set -o pipefail
           DEVICE=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$DEVICE" -b
+          # a face for the Face ID test
+          xcrun simctl spawn "$DEVICE" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+          xcrun simctl spawn "$DEVICE" notifyutil -p com.apple.BiometricKit.enrollmentChanged
           xcodebuild test -project ios/PassVault.xcodeproj -scheme PassVault -destination "id=$DEVICE" \
-            -only-testing:${{ matrix.suite }} -resultBundlePath "$RUNNER_TEMP/tests.xcresult" CODE_SIGNING_ALLOWED=NO | grep -E "error:|warning: .*swift|Test Case|Executed|FAILED|SUCCEEDED" | sort -u | tail -150
+            -only-testing:${{ matrix.suite }} -resultBundlePath "$RUNNER_TEMP/tests.xcresult" DEVELOPMENT_TEAM=0000000000 CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- | grep -E "error:|warning: .*swift|Test Case|Executed|FAILED|SUCCEEDED" | sort -u | tail -150
       - name: Screenshots
         if: always() && matrix.suite == 'PassVaultUITests'
         run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/tests.xcresult" --output-path screens

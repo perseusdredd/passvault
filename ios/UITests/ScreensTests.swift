@@ -26,8 +26,7 @@ final class ScreensTests: XCTestCase {
     }
 
     func testFromANewVaultToEveryScreen() {
-        app.launchArguments = ["-vaultFile", "ui-\(UUID().uuidString).json", "-askedForAutofill", "YES", "-AppleLanguages", "(tr)"]
-        app.launch()
+        launch()
 
         XCTAssertTrue(app.secureTextFields["Ana parola"].waitForExistence(timeout: 60))
         picture("01-onboarding")
@@ -88,6 +87,85 @@ final class ScreensTests: XCTestCase {
         app.secureTextFields["Ana parola"].typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + master + "\n")
         XCTAssertTrue(app.staticTexts["GitHub"].waitForExistence(timeout: 20))
         picture("16-unlocked")
+    }
+
+    private func launch(_ arguments: [String] = []) {
+        app.launchArguments = ["-vaultFile", "ui-\(UUID().uuidString).json", "-askedForAutofill", "YES", "-AppleLanguages", "(tr)"] + arguments
+        app.launch()
+    }
+
+    private func createVault() {
+        type(master, into: app.secureTextFields["Ana parola"])
+        type(master, into: app.secureTextFields["Ana parolayı doğrulayın"])
+        app.swipeUp()
+        tap(app.buttons["Kasayı oluştur"])
+        XCTAssertTrue(app.switches["ack"].waitForExistence(timeout: 60))
+        app.switches["ack"].switches.firstMatch.tap()
+        tap(app.buttons["Kaydettim"])
+        XCTAssertTrue(app.buttons["new"].waitForExistence(timeout: 20))
+    }
+
+    /// Dark mode with large text, plus Apple's accessibility audit as a report ("audit" attachment).
+    func testDarkLargeTextAndAccessibility() throws {
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = .light }
+        launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        createVault()
+        addLogin("GitHub", "ada", "123456", "github.com", code: "GEZDGNBVGY3TQOJQ")
+        var issues: [String] = []
+        func look(_ name: String) throws {
+            picture(name)
+            try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
+                issues.append("\(name): \(issue.compactDescription) | \(issue.element?.debugDescription.prefix(160) ?? "")")
+                return true
+            }
+        }
+        try look("20-dark-list")
+        tap(app.staticTexts["GitHub"])
+        XCTAssertTrue(app.staticTexts["ada"].waitForExistence(timeout: 20))
+        try look("21-dark-detail")
+        tap(app.buttons["Düzenle"])
+        XCTAssertTrue(app.textFields["title"].waitForExistence(timeout: 20))
+        try look("22-dark-editor")
+        tap(app.buttons["Vazgeç"])
+        for (index, tab) in ["Üreteç", "Denetim", "Diğer"].enumerated() {
+            tap(app.tabBars.buttons[tab])
+            _ = app.staticTexts["missing"].waitForExistence(timeout: 2)
+            try look("2\(index + 3)-dark-\(tab)")
+        }
+        let report = XCTAttachment(string: issues.joined(separator: "\n"))
+        report.name = "audit"
+        report.lifetime = .keepAlways
+        add(report)
+    }
+
+    /// Turn Face ID on, lock, open with a face. CI enrolls a face in the simulator first.
+    func testFaceID() throws {
+        launch()
+        createVault()
+        tap(app.tabBars.buttons["Diğer"])
+        let toggle = app.switches["biometrics"]
+        try XCTSkipUnless(toggle.waitForExistence(timeout: 10), "no face enrolled in this simulator")
+        toggle.switches.firstMatch.tap()
+        type(master, into: app.secureTextFields["Ana parola"])
+        tap(app.buttons["Etkinleştir"])
+        allowFaceID()
+        picture("30-faceid-on")
+        XCTAssertTrue(app.secureTextFields["Ana parola"].waitForNonExistence(timeout: 20))
+        app.swipeUp()
+        tap(app.buttons["Şimdi kilitle"])
+        tap(app.buttons["Face ID ile aç"])
+        allowFaceID()
+        XCTAssertTrue(app.buttons["new"].waitForExistence(timeout: 20))
+        picture("31-faceid-unlocked")
+    }
+
+    private func allowFaceID() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let permission = springboard.alerts.buttons.element(boundBy: 1) // "Allow", asked once
+        if permission.waitForExistence(timeout: 4) { permission.tap() }
+        sleep(2)
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName("com.apple.BiometricKit_Sim.pearl.match" as CFString), nil, nil, true)
     }
 
     private func addLogin(_ title: String, _ user: String, _ password: String, _ site: String, code: String? = nil, shot: String? = nil) {

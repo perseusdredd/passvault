@@ -71,6 +71,7 @@ describe('sort/group', () => {
   });
   it('groupLetter maps non-letters to #', () => {
     expect(groupLetter('github')).toBe('G');
+    expect(groupLetter('örnek')).toBe('Ö');
     expect(groupLetter('1Mail')).toBe('#');
     expect(groupLetter('  ')).toBe('#');
   });

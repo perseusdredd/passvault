@@ -25,7 +25,7 @@ struct EditorView: View {
                     TextField(model.t("edit.title"), text: $draft.title).accessibilityIdentifier("title")
                 } footer: { ErrorText(text: errors["title"]) }
                 ForEach($draft.sections) { $section in
-                    Section(section.title ?? "") {
+                    Section {
                         ForEach($section.fields) { $field in
                             FieldEditor(field: $field, itemID: draft.isNew ? nil : draft.id, error: errors["label:\(field.id)"], alias: aliasOn && draft.type == "login" ? alias : nil)
                         }
@@ -34,7 +34,7 @@ struct EditorView: View {
                             section.fields.remove(atOffsets: IndexSet(offsets.filter { section.fields[$0].custom }))
                         }
                         addField(to: $section)
-                    }
+                    } header: { if let title = section.title, !title.isEmpty { Text(title) } }
                 }
                 if draft.type == "login" {
                     sites

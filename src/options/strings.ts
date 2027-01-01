@@ -141,7 +141,7 @@ export const DICT = {
   exportEncrypted: { tr: "Şifreli JSON", en: "Encrypted JSON" },
   exportPwShort: { tr: "Şifreli dışa aktarma için en az 8 karakterlik bir parola girin.", en: "Enter a password of at least 8 characters for an encrypted export." },
   exportCsvNote: { tr: "CSV'de kart, kimlik, banka ve özel alanlar Notlar sütununa 'Ad: değer' satırları olarak yazılır. Her şeyi aynen taşımak için JSON ya da Şifreli JSON kullan.", en: "In CSV, card, identity, bank and custom fields go into the notes column as 'Label: value' lines. Use JSON or Encrypted JSON to move everything as is." },
-  exportWarn: { tr: "UNENCRYPTED: dışa aktarılan dosya parolalar dahil tüm verileri düz metin olarak içerir. Güvenli saklayın, işiniz bitince silin.", en: "UNENCRYPTED: the exported file contains all data, passwords included, as plain text. Store it safely and delete it when done." },
+  exportWarn: { tr: "ŞİFRESİZ: dışa aktarılan dosya parolalar dahil tüm verileri düz metin olarak içerir. Güvenli saklayın, işiniz bitince silin.", en: "UNENCRYPTED: the exported file contains all data, passwords included, as plain text. Store it safely and delete it when done." },
   exported: { tr: "öğe dışa aktarıldı", en: "items exported" },
   exportFail: { tr: "Dışa aktarma başarısız.", en: "Export failed." },
   languageHint: { tr: "Arayüz dili anında değişir ve kaydedilir.", en: "The interface language changes instantly and is saved." },
