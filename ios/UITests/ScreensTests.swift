@@ -28,7 +28,6 @@ final class ScreensTests: XCTestCase {
     func testFromANewVaultToEveryScreen() {
         launch()
 
-        XCTAssertTrue(app.secureTextFields["Ana parola"].waitForExistence(timeout: 60))
         picture("01-onboarding")
         type(master, into: app.secureTextFields["Ana parola"])
         type(master, into: app.secureTextFields["Ana parolayı doğrulayın"])
@@ -92,6 +91,7 @@ final class ScreensTests: XCTestCase {
     private func launch(_ arguments: [String] = []) {
         app.launchArguments = ["-vaultFile", "ui-\(UUID().uuidString).json", "-askedForAutofill", "YES", "-AppleLanguages", "(tr)"] + arguments
         app.launch()
+        XCTAssertTrue(app.secureTextFields["Ana parola"].waitForExistence(timeout: 90)) // a new simulator starts its first web process slowly
     }
 
     private func createVault() {
@@ -182,6 +182,7 @@ final class ScreensTests: XCTestCase {
         }
         tap(app.buttons["save"])
         XCTAssertTrue(app.staticTexts[user].firstMatch.waitForExistence(timeout: 20))
-        app.navigationBars.buttons.firstMatch.tap() // a new item opens; back to the list
+        tap(app.buttons["BackButton"]) // a new item opens; back to the list
+        if !app.buttons["new"].waitForExistence(timeout: 5) { app.buttons["BackButton"].tap() } // tapped during the push
     }
 }
