@@ -26,6 +26,7 @@ final class AppModel {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     init() {
+        SharedFile.discardAll() // left behind when the app was ended with a share sheet open
         engine.onEvent = { [weak self] event in
             guard let self else { return }
             switch event {

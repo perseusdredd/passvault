@@ -153,11 +153,15 @@ struct SharedFile: Identifiable {
     var id: URL { url }
 
     init(name: String, data: Data) throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = Self.root.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         url = folder.appending(path: name.isEmpty ? "file" : name)
         try data.write(to: url, options: .completeFileProtection)
     }
+
+    private static let root = FileManager.default.temporaryDirectory.appending(path: "shared")
+
+    static func discardAll() { try? FileManager.default.removeItem(at: root) }
 
     func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
