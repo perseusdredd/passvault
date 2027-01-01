@@ -10,6 +10,7 @@ import WebKit
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var webView: WKWebView?
     private var copied: Int?
+    private var saved = true
     /// "ready", "failed" and "locked" from ios/web/main.ts
     var onCore: ((_ command: String, _ message: String) -> Void)?
 
@@ -36,7 +37,9 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             // only a missing file means "new device"; a read error must not start an empty vault over the real one
             return FileManager.default.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : "{}"
         case "save_store":
+            saved = false
             try Data(text(args, "data").utf8).write(to: Self.vaultFile(), options: .atomic)
+            saved = true
         case "write_clipboard":
             copy(try text(args, "text"), for: 180)
         case "clear_clipboard":
@@ -59,6 +62,11 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             }
         case "autofill_update":
             try await updateAutofill(Data(text(args, "entries").utf8))
+        case "new_passkeys":
+            return String(decoding: try JSONEncoder().encode(PasskeyInbox.all()), as: UTF8.self)
+        case "new_passkey_stored":
+            // the Keychain copy goes only once the vault with the passkey is on disk
+            if saved { PasskeyInbox.remove(try text(args, "credentialId")) }
         case "ready", "failed", "locked":
             onCore?(command, args["message"] as? String ?? "")
         case "print":
@@ -126,6 +134,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 if entry.otp != nil {
                     identities.append(ASOneTimeCodeCredentialIdentity(serviceIdentifier: service, label: entry.user.isEmpty ? entry.title : entry.user, recordIdentifier: entry.id))
                 }
+            }
+            if let passkey = entry.passkey {
+                identities.append(ASPasskeyCredentialIdentity(relyingPartyIdentifier: passkey.rpId, userName: entry.user, credentialID: passkey.credentialId,
+                                                              userHandle: passkey.userHandle, recordIdentifier: entry.id))
             }
         }
         try await store.replaceCredentialIdentities(identities)

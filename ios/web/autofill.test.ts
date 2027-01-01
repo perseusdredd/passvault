@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { VaultItem } from '@core/models/item';
-import { toEntry } from './autofill';
+import { newPasskeyItem, toEntry } from './autofill';
 
 const login = (over: Partial<VaultItem> = {}): VaultItem => ({
   id: '1', type: 'login', title: 'Site', vaultId: 'v', tags: [], favorite: false, archived: false, trashed: false, createdAt: 0, updatedAt: 0,
@@ -29,6 +29,14 @@ describe('iOS AutoFill entries', () => {
   });
   it('leaves out trashed, archived, other types and empty logins', () => {
     for (const o of [{ trashed: true }, { archived: true }, { type: 'secureNote' as const }, { sections: [] }]) expect(toEntry(login(o), [])).toBeNull();
+  });
+  it('hands over passkeys, and a new one from the extension keeps its bytes', () => {
+    const passkey = { rpId: 'example.com', credentialId: '+/8=', userHandle: 'AQ==', privateKey: 'AQID' };
+    const item = newPasskeyItem({ passkey, publicKey: '+/8=', userName: 'ada', createdAt: 5 }, 'v');
+    expect(item.passkey).toMatchObject({ credentialId: '-_8', userHandle: 'AQ', publicKey: '-_8', signCount: 0 });
+    expect(toEntry(item, [])).toEqual({ id: item.id, title: 'example.com — ada', user: 'ada', sites: [], passkey });
+    expect(toEntry({ ...item, trashed: true }, [])).toBeNull();
+    expect(toEntry({ ...item, passkey: { ...item.passkey!, privateKey: '!!' } }, [])).toBeNull();
   });
   it('a broken or Steam code does not drop the password', () => {
     for (const totp of ['otpauth://totp/x?secret=!!', 'otpauth://totp/Steam:x?secret=GEZDGNBV']) {

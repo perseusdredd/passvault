@@ -1,9 +1,13 @@
 import AuthenticationServices
 import SwiftUI
 
-/// Fills passwords and one-time codes in Safari and other apps, after Face ID / Touch ID.
+/// Fills passwords, one-time codes and passkeys in Safari and other apps, after Face ID / Touch ID.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
-    private enum Work { case list(hosts: [String], codes: Bool), fill(id: String, code: Bool), setup }
+    private enum Work {
+        case list(hosts: [String], codes: Bool), fill(id: String, code: Bool)
+        case passkeyList(ASPasskeyCredentialRequestParameters, hosts: [String]), passkey(ASPasskeyCredentialRequest), newPasskey(ASPasskeyCredentialRequest)
+        case setup
+    }
     private var work: Work?
 
     // MARK: what iOS asks for
@@ -21,8 +25,19 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceToProvideCredential(for request: any ASCredentialRequest) {
+        if let request = request as? ASPasskeyCredentialRequest { return work = .passkey(request) }
         guard let id = request.credentialIdentity.recordIdentifier else { return cancel(.credentialIdentityNotFound) }
         work = .fill(id: id, code: request.type == .oneTimeCode)
+    }
+
+    /// Passwords and passkeys in one list
+    override func prepareCredentialList(for services: [ASCredentialServiceIdentifier], requestParameters: ASPasskeyCredentialRequestParameters) {
+        work = .passkeyList(requestParameters, hosts: services.compactMap(Self.host))
+    }
+
+    override func prepareInterface(forPasskeyRegistration request: any ASCredentialRequest) {
+        guard let request = request as? ASPasskeyCredentialRequest else { return cancel(.failed) }
+        work = .newPasskey(request)
     }
 
     override func prepareInterfaceForExtensionConfiguration() { work = .setup }
@@ -61,6 +76,24 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             show(CredentialList(matches: matches, others: usable.filter { !ids.contains($0.id) },
                                 pick: { [weak self] in self?.fill($0, code: codes) },
                                 cancel: { [weak self] in self?.cancel(.userCanceled) }))
+        case .passkeyList(let parameters, let hosts):
+            let allowed = Set(parameters.allowedCredentials)
+            let keys = entries.filter { e in e.passkey.map { $0.rpId == parameters.relyingPartyIdentifier && (allowed.isEmpty || allowed.contains($0.credentialId)) } ?? false }
+            let logins = entries.filter { $0.password != nil }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            let matches = logins.filter { e in e.sites.contains { s in hosts.contains(where: s.matches) } }
+            let ids = Set(matches.map(\.id))
+            show(CredentialList(matches: keys + matches, others: logins.filter { !ids.contains($0.id) },
+                                pick: { [weak self] in
+                                    if let passkey = $0.passkey { self?.sign(passkey, parameters.clientDataHash) } else { self?.fill($0, code: false) }
+                                },
+                                cancel: { [weak self] in self?.cancel(.userCanceled) }))
+        case .passkey(let request):
+            guard let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
+                  let passkey = entries.lazy.compactMap(\.passkey).first(where: { $0.credentialId == identity.credentialID && $0.rpId == identity.relyingPartyIdentifier })
+            else { return cancel(.credentialIdentityNotFound) }
+            sign(passkey, request.clientDataHash)
+        case .newPasskey(let request):
+            await register(request, entries)
         case .setup:
             break
         }
@@ -74,6 +107,34 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         } else {
             cancel(.credentialIdentityNotFound)
         }
+    }
+
+    private func sign(_ passkey: Passkey, _ clientDataHash: Data) {
+        do {
+            let signed = try passkey.assertion(clientDataHash)
+            extensionContext.completeAssertionRequest(using: ASPasskeyAssertionCredential(
+                userHandle: passkey.userHandle, relyingParty: passkey.rpId, signature: signed.signature, clientDataHash: clientDataHash,
+                authenticatorData: signed.authenticatorData, credentialID: passkey.credentialId))
+        } catch { cancel(.failed) }
+    }
+
+    /// The new passkey waits in the Keychain until the app is unlocked next; until then it already works from here.
+    private func register(_ request: ASPasskeyCredentialRequest, _ entries: [AutofillEntry]) async {
+        guard let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity, request.supportedAlgorithms.contains(.ES256) else { return cancel(.failed) }
+        let excluded = Set((request.excludedCredentials ?? []).map(\.credentialID))
+        if entries.contains(where: { $0.passkey.map { excluded.contains($0.credentialId) } ?? false }) { return cancel(.matchedExcludedCredential) }
+        let made = Passkey.create(rpId: identity.relyingPartyIdentifier, userHandle: identity.userHandle)
+        do {
+            try PasskeyInbox.add(NewPasskey(passkey: made.passkey, publicKey: made.publicKey, userName: identity.userName, createdAt: (Date().timeIntervalSince1970 * 1000).rounded()))
+        } catch { return cancel(.failed) } // never hand a site a passkey that is not stored
+        let id = UUID().uuidString
+        let entry = AutofillEntry(id: id, title: identity.relyingPartyIdentifier, user: identity.userName, password: nil, otp: nil, passkey: made.passkey, sites: [])
+        if let json = try? JSONEncoder().encode(entries + [entry]) { try? BiometricStore.save(json, as: BiometricStore.logins) }
+        try? await ASCredentialIdentityStore.shared.saveCredentialIdentities([ASPasskeyCredentialIdentity(
+            relyingPartyIdentifier: identity.relyingPartyIdentifier, userName: identity.userName, credentialID: made.passkey.credentialId,
+            userHandle: identity.userHandle, recordIdentifier: id)] as [any ASCredentialIdentity])
+        await extensionContext.completeRegistrationRequest(using: ASPasskeyRegistrationCredential(
+            relyingParty: identity.relyingPartyIdentifier, clientDataHash: request.clientDataHash, credentialID: made.passkey.credentialId, attestationObject: made.attestation))
     }
 
     private func cancel(_ code: ASExtensionError.Code) { extensionContext.cancelRequest(withError: ASExtensionError(code)) }
@@ -133,6 +194,7 @@ private struct CredentialList: View {
                     Button { pick(entry) } label: {
                         VStack(alignment: .leading) {
                             Text(entry.title).foregroundStyle(.primary)
+                            if entry.passkey != nil { Label(localized("Geçiş anahtarı", "Passkey"), systemImage: "person.badge.key").font(.footnote).foregroundStyle(.secondary) }
                             if !entry.user.isEmpty { Text(entry.user).font(.subheadline).foregroundStyle(.secondary) }
                         }
                     }

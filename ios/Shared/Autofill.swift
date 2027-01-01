@@ -3,7 +3,7 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// One login for AutoFill, written by ios/web/autofill.ts: keep both in step.
+/// One login or passkey for AutoFill, written by ios/web/autofill.ts: keep both in step.
 struct AutofillEntry: Codable, Identifiable {
     struct Site: Codable {
         let host: String
@@ -17,6 +17,7 @@ struct AutofillEntry: Codable, Identifiable {
     let user: String
     let password: String?
     let otp: OneTimeCode?
+    var passkey: Passkey?
     let sites: [Site]
 }
 

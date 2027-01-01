@@ -60,6 +60,7 @@ targets:
             ASCredentialProviderExtensionCapabilities:
               ProvidesPasswords: true
               ProvidesOneTimeCodes: true
+              ProvidesPasskeys: true
     entitlements:
       path: AutoFill/AutoFill.entitlements
       properties: *shared
