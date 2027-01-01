@@ -11,7 +11,12 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: { suite: [PassVaultTests, PassVaultUITests] }
+      matrix:
+        include: # the UI tests are slow: one job each
+          - { name: unit, suite: PassVaultTests }
+          - { name: walk, suite: PassVaultUITests/ScreensTests/testFromANewVaultToEveryScreen }
+          - { name: dark, suite: PassVaultUITests/ScreensTests/testDarkLargeTextAndAccessibility }
+          - { name: faceid, suite: PassVaultUITests/ScreensTests/testFaceID }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,11 +37,11 @@ jobs:
           xcodebuild test -project ios/PassVault.xcodeproj -scheme PassVault -destination "id=$DEVICE" \
             -only-testing:${{ matrix.suite }} -retry-tests-on-failure -test-iterations 2 -resultBundlePath "$RUNNER_TEMP/tests.xcresult" DEVELOPMENT_TEAM=0000000000 CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- | grep -E "error:|warning: .*swift|Test Case|Executed|FAILED|SUCCEEDED" | sort -u | tail -150
       - name: Screenshots
-        if: always() && matrix.suite == 'PassVaultUITests'
+        if: always() && matrix.name != 'unit'
         run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/tests.xcresult" --output-path screens
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.suite == 'PassVaultUITests'
-        with: { name: screens, path: screens, retention-days: 3 }
+        if: always() && matrix.name != 'unit'
+        with: { name: 'screens-${{ matrix.name }}', path: screens, retention-days: 3 }
   archive:
     runs-on: macos-26
     timeout-minutes: 45
