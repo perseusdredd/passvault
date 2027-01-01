@@ -31,6 +31,7 @@ final class AppModel {
             switch event {
             case .ready: Task { await self.boot() }
             case .failed(let message): phase = .failed(message)
+            case .changed: if phase == .unlocked { changed() }
             case .locked: if phase == .unlocked { didLock() }
             }
         }

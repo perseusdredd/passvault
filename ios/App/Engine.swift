@@ -12,7 +12,7 @@ struct CoreError: LocalizedError {
 /// Runs the vault core (dist-ios: encryption, sync, audit) in a web view that shows nothing. The screens are SwiftUI.
 @MainActor
 final class Engine: NSObject, WKNavigationDelegate {
-    enum Event { case ready, failed(String), locked }
+    enum Event { case ready, failed(String), locked, changed }
 
     let bridge = Bridge()
     let webView: WKWebView
@@ -32,6 +32,7 @@ final class Engine: NSObject, WKNavigationDelegate {
             switch command {
             case "ready": self?.onEvent(.ready)
             case "locked": self?.onEvent(.locked)
+            case "changed": self?.onEvent(.changed)
             default: self?.onEvent(.failed(message))
             }
         }

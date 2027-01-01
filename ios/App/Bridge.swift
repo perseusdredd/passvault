@@ -11,7 +11,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var webView: WKWebView?
     private var copied: Int?
     private var saved = true
-    /// "ready", "failed" and "locked" from ios/web/main.ts
+    /// "ready", "failed", "locked" and "changed" from ios/web/main.ts
     var onCore: ((_ command: String, _ message: String) -> Void)?
 
     /// The message is what the page sees as the rejection reason.
@@ -67,7 +67,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         case "new_passkey_stored":
             // the Keychain copy goes only once the vault with the passkey is on disk
             if saved { PasskeyInbox.remove(try text(args, "credentialId")) }
-        case "ready", "failed", "locked":
+        case "ready", "failed", "locked", "changed":
             onCore?(command, args["message"] as? String ?? "")
         case "print":
             guard let webView else { return nil }
