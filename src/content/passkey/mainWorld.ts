@@ -182,9 +182,33 @@ export function installMainWorld(): void {
   installedWrappers.add(create);
   define(creds, 'create', create);
 
+  /** PassVault's menu and the browser's own wait side by side; the first pick wins and ends the other. */
+  const inMenu = async (options: CredentialRequestOptions, pk: PublicKeyCredentialRequestOptions): Promise<Credential | null> => {
+    options.signal?.throwIfAborted();
+    const [ours, native] = [new AbortController(), new AbortController()];
+    const onAbort = (): void => { ours.abort(options.signal!.reason); native.abort(options.signal!.reason); };
+    options.signal?.addEventListener('abort', onAbort);
+    try {
+      return await Promise.any([
+        relay('get', serializeRequest(pk, 'conditional'), ours.signal).then((out) => {
+          if (out.kind !== 'ok' || out.reply.kind !== 'get') throw new Error('not ours');
+          return rebuildAssertion(out.reply.result) as Credential;
+        }),
+        origGet({ ...options, signal: native.signal }),
+      ]);
+    } catch (e) {
+      throw options.signal?.aborted ? options.signal.reason : (e as AggregateError).errors[1]; // what the browser says
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+      ours.abort();
+      native.abort();
+    }
+  };
+
   const get = async function get(options?: CredentialRequestOptions): Promise<Credential | null> {
     const pk = options?.publicKey;
     if (!pk || !allowed('publickey-credentials-get')) return origGet(options);
+    if (options.mediation === 'conditional') return inMenu(options, pk);
     try {
       const out = await relay('get', serializeRequest(pk, options.mediation), options.signal);
       if (out.kind === 'fallback') return origGet(options);
@@ -199,6 +223,7 @@ export function installMainWorld(): void {
   installedWrappers.add(get);
   define(creds, 'get', get);
 
+  define(PublicKeyCredential, 'isConditionalMediationAvailable', async (): Promise<boolean> => true);
   define(PublicKeyCredential, 'isUserVerifyingPlatformAuthenticatorAvailable', async (): Promise<boolean> => {
     try { if (origUvpaa && (await origUvpaa())) return true; } catch { /* ignore */ }
     return true;

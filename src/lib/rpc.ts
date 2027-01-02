@@ -47,7 +47,10 @@ export interface RpcMap {
   'passkey.create':     { req: { origin: string; options: unknown; frame?: FrameContext; requestId?: string }; res: { ok: boolean; credential?: unknown; error?: string } };
   /** the page gave up (abort, navigation): close the window of that request */
   'passkey.cancel':     { req: { requestId: string }; res: { ok: true } };
-  'passkey.get':        { req: { origin: string; options: unknown; frame?: FrameContext; requestId?: string }; res: { ok: boolean; assertion?: unknown; error?: string } };
+  /** passkeys a page may be offered in the menu of a sign-in field; 'declined' = the request itself is not valid here */
+  'passkey.candidates': { req: { options: unknown }; res: { items: Array<{ id: string; title: string; user: string }>; error?: string } };
+  /** itemId: the user picked this one in the field's menu, which stands for the approval */
+  'passkey.get':        { req: { origin: string; options: unknown; frame?: FrameContext; requestId?: string; itemId?: string }; res: { ok: boolean; assertion?: unknown; error?: string } };
   // --- passkey manager (extension pages only): public metadata, never the private key ---
   'passkeys.list':      { req: {};                               res: { passkeys: PasskeySummary[] } };
   // --- trash (extension pages only): metadata of soft-deleted items; restore / purge act only on trashed items ---

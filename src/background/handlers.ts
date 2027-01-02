@@ -247,6 +247,20 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
     if (f?.crossOrigin === false) return { crossOrigin: false };
     return typeof f?.topOrigin === 'string' ? { crossOrigin: true, topOrigin: f.topOrigin } : { crossOrigin: true };
   };
+  /** Passkeys this request can use, newest first. They belong to the rpId, not to the host they were made on. */
+  const passkeysFor = async (rpId: string, opts: RequestOptionsJSON): Promise<VaultItem[]> => {
+    const allow = new Set((opts.allowCredentials ?? []).map((c) => c.id));
+    const found: VaultItem[] = [];
+    for (const m of await store.listItems({ type: 'passkey' })) {
+      const full = m.archived ? null : await store.getItem(m.id);
+      const pk = full?.passkey;
+      if (!full || !pk || pk.rpId !== rpId) continue;
+      if (allow.size > 0 && !allow.has(pk.credentialId)) continue;
+      found.push(full);
+    }
+    return found.sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+
   /** What the consent window needs to know about the page's request. */
   const askedBy = (ctx: SenderContext, frame: FrameContext, requestId: unknown): Pick<ConsentRequest, 'embeddedIn' | 'requestId'> => ({
     ...(frame.crossOrigin ? { embeddedIn: frame.topOrigin ?? '' } : {}),
@@ -978,8 +992,19 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       return { purged: trashed.length };
     },
 
-    'passkey.get': async ({ origin: payloadOrigin, options, frame: reported, requestId }, ctx) => {
-      if (withoutClick(options)) return { ok: false, error: 'declined' };
+    'passkey.candidates': async ({ options }, ctx) => {
+      if (ctx.kind !== 'content') throw new Error('not authorized');
+      const opts = options as RequestOptionsJSON;
+      let rpId: string;
+      try { rpId = resolveRpId(opts.rpId, ctx.origin); } catch { return { items: [], error: 'declined' }; }
+      const s = await settingsIo.load();
+      if (store.state().state !== 'unlocked' || !s.inlineMenu || (await neverFillFor(ctx))) return { items: [] };
+      return { items: (await passkeysFor(rpId, opts)).map((i) => ({ id: i.id, title: i.title, user: i.passkey!.userName })) };
+    },
+
+    'passkey.get': async ({ origin: payloadOrigin, options, frame: reported, requestId, itemId }, ctx) => {
+      const picked = typeof itemId === 'string';
+      if (withoutClick(options) && !picked) return { ok: false, error: 'declined' };
       const frame = frameOf(ctx, reported);
       const by = askedBy(ctx, frame, requestId);
       const wasLocked = store.state().state !== 'unlocked';
@@ -988,22 +1013,14 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         const opts = options as RequestOptionsJSON;
         const rpId = resolveRpId(opts.rpId, origin);
         if (wasLocked && !(await unlockViaConsent({ ...by, kind: 'get', rpId, origin }))) return { ok: false, error: 'declined' };
-        const allow = new Set((opts.allowCredentials ?? []).map((c) => c.id));
-        // A passkey belongs to its rpId, not to the host it was made on (resolveRpId checked that this page may use it).
-        const found: VaultItem[] = [];
-        for (const m of await store.listItems({ type: 'passkey' })) {
-          const full = m.archived ? null : await store.getItem(m.id);
-          const pk = full?.passkey;
-          if (!full || !pk || pk.rpId !== rpId) continue;
-          if (allow.size > 0 && !allow.has(pk.credentialId)) continue;
-          found.push(full);
-        }
-        found.sort((a, b) => b.updatedAt - a.updatedAt);
+        const found = (await passkeysFor(rpId, opts)).filter((i) => !picked || i.id === itemId);
         let chosen = found[0];
         // Nothing to offer: decline without a prompt so the page falls back to its native authenticator.
         if (!chosen?.passkey) return { ok: false, error: 'declined' };
         // the unlock window could not list accounts yet: with several, ask which one
-        const consent = wasLocked && found.length === 1 ? preApproved : await askConsent(
+        // a pick in the menu is the approval; only a site that demands verification still needs the password
+        const settled = wasLocked ? found.length === 1 : picked && opts.userVerification !== 'required';
+        const consent = settled ? preApproved : await askConsent(
           stripUndefined<ConsentRequest>({
             ...by,
             ...(found.length > 1 ? { accounts: found.map((i) => ({ id: i.id, label: i.passkey!.userName || i.title })) } : {}),
@@ -1018,7 +1035,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         if (!consent.approved) return { ok: false, error: 'declined' };
         chosen = found.find((i) => i.id === consent.accountId) ?? chosen;
         const rec = chosen.passkey!;
-        const realVerified = wasLocked || (await verifyConsent(consent));
+        const realVerified = wasLocked || (!settled && (await verifyConsent(consent)));
         if (opts.userVerification === 'required' && !realVerified) return { ok: false, error: 'declined' };
         const pkBytes = fromB64url(rec.privateKey);
         let result;

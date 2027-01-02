@@ -35,6 +35,7 @@ export const CONTENT_ALLOWED: ReadonlySet<string> = new Set<RpcMethod>([
   'passkey.create',
   'passkey.get',
   'passkey.cancel',
+  'passkey.candidates',
   'generator.password',
 ]);
 

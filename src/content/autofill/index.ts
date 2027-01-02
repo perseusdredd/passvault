@@ -10,7 +10,8 @@ import {
 import { fillField, fillForm, fillSelect } from './fill';
 import { hideInlineMenu, isMenuOpen, showInlineMenu } from './inlineMenu';
 import { hideSavePrompt, showSavePrompt } from './savePrompt';
-import { deepActiveElement, loginMenuItems, typedPassword, parseFillMessage, planTriggeredFill, profileMenuItems, type FillVia } from './trigger';
+import { menuRequest } from '../passkey/menuRequest';
+import { deepActiveElement, loginMenuItems, passkeyMenuItems, typedPassword, parseFillMessage, planTriggeredFill, profileMenuItems, type FillVia } from './trigger';
 
 /** What to ask the background for; it finds the matching field of the item. */
 const FIELD_USERNAME = 'username';
@@ -86,14 +87,15 @@ export class AutofillController {
       void this.suggestProfile(el);
       return;
     }
-    if (!wantsLoginSuggestions(role)) return;
+    const passkeys = menuRequest() !== undefined && /\bwebauthn\b/.test(el.autocomplete);
+    if (!passkeys && !wantsLoginSuggestions(role)) return;
     let form = this.formFor(el);
     if (!form) {
       this.scan();
       form = this.formFor(el);
     }
-    if (!form || form.kind === 'signup') return; // no login suggestions on signup
-    void this.suggest(el, form);
+    if (form?.kind === 'signup') form = undefined; // no login suggestions on signup
+    if (form || passkeys) void this.suggest(el, form);
   };
 
   /** Inputs of el's form (or page) with their roles; only visible ones. */
@@ -147,19 +149,23 @@ export class AutofillController {
     try { fn(); } finally { this.filling = false; }
   }
 
-  private async suggest(anchor: HTMLInputElement, form: DetectedForm, triggered = false): Promise<void> {
+  /** `form` undefined: a field only for passkeys. */
+  private async suggest(anchor: HTMLInputElement, form: DetectedForm | undefined, triggered = false): Promise<void> {
     let items, inlineMenu, submit: boolean | undefined;
     try {
       ({ items, inlineMenu, submit } = await rpc('items.forOrigin', { origin: location.origin }));
     } catch { return; } // locked
     if (!triggered && !inlineMenu) return;
-    const menu = loginMenuItems(items);
-    const plan = triggered ? planTriggeredFill(menu) : { kind: 'menu' as const };
-    if (plan.kind === 'fill') return this.fillWith(form, plan.id, submit);
+    const logins = form ? loginMenuItems(items) : [];
+    const plan = triggered ? planTriggeredFill(logins) : { kind: 'menu' as const };
+    if (form && plan.kind === 'fill') return this.fillWith(form, plan.id, submit);
     if (plan.kind === 'none') return;
-    showInlineMenu(anchor, menu, (picked) => {
-      void this.fillWith(form, picked.id, submit).catch(hideInlineMenu); // locked since the menu opened
-    });
+    const asked = menuRequest();
+    const passkeys = asked ? (await rpc('passkey.candidates', { options: asked.options }).catch(() => ({ items: [] }))).items : [];
+    showInlineMenu(anchor, [...passkeyMenuItems(passkeys, navigator.language), ...logins], (picked) => {
+      if (asked && passkeys.some((p) => p.id === picked.id)) return asked.pick(picked.id);
+      if (form) void this.fillWith(form, picked.id, submit).catch(hideInlineMenu); // locked since the menu opened
+    }, passkeys.length > 0); // the pick also approves the passkey: nothing may lie over the menu
   }
 
   private async fillWith(form: DetectedForm, id: string, submit = false): Promise<void> {

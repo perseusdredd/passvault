@@ -48,7 +48,8 @@ Legend: ⬜ not started · 🟨 partial · ✅ done. Status as of 2026-12-16 (37
 - ✅ Extension-rendered consent prompt (page-unforgeable); rpId suffix validation
 - ✅ Sync across devices (passkey items ride the encrypted blob)
 - ✅ Found by rpId on every subdomain; the prompt lists the accounts when there are several; an aborted request closes its prompt
-- ⬜ Conditional UI (passkeys in the field's menu): such requests go to the browser
+- ✅ Conditional UI: passkeys are offered in the sign-in field's menu, next to the browser's own; the pick is the approval, a site that
+  requires verification still gets the master-password prompt. Automatic passkey upgrades (conditional create) go to the browser
 
 ## 5. Generators — ✅ random password, passphrase (full EFF list), PIN, strength meter
 ## 6. TOTP / 2FA — ✅ RFC 6238 (SHA1/256/512, 6–8 digits), otpauth parse, Steam, live countdown

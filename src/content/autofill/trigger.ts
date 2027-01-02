@@ -30,6 +30,12 @@ export function loginMenuItems(items: Array<{ id: string; title: string; type: s
     .map((i) => (i.subtitle ? { id: i.id, title: i.title, subtitle: i.subtitle } : { id: i.id, title: i.title }));
 }
 
+/** Menu rows for passkeys: whose it is, and that it is a passkey. */
+export function passkeyMenuItems(items: Array<{ id: string; title: string; user: string }>, language: string): Array<{ id: string; title: string; subtitle: string }> {
+  const kind = language.toLowerCase().startsWith('tr') ? 'Geçiş anahtarı' : 'Passkey';
+  return items.map((i) => ({ id: i.id, title: i.user || i.title, subtitle: kind }));
+}
+
 /** Menu rows for cards and identities: '•••• 1234' / the email when known, else the kind. */
 export function profileMenuItems(items: Array<{ id: string; title: string; type: 'creditCard' | 'identity'; subtitle?: string }>): Array<{ id: string; title: string; subtitle: string }> {
   return items.map((i) => ({ id: i.id, title: i.title, subtitle: i.subtitle || (i.type === 'creditCard' ? 'Card' : 'Identity') }));

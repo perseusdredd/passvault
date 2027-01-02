@@ -5,6 +5,7 @@
  */
 import { rpc } from '@/lib/rpc';
 import { detectFrameContext } from './frame';
+import { setMenuRequest } from './menuRequest';
 import {
   MSG_SOURCE_BRIDGE, isCancel, isRequest, type PasskeyReply, type PasskeyRequest,
   type RegistrationResultJSON, type AssertionResultJSON,
@@ -18,6 +19,7 @@ async function handle(req: PasskeyRequest): Promise<void> {
   const base = { source: MSG_SOURCE_BRIDGE, nonce: req.nonce } as const;
   post({ ...base, dir: 'ack' });
   const origin = window.location.origin;
+  if (req.kind === 'get' && req.options.mediation === 'conditional') return waitInMenu(req);
   const from = { origin, frame: detectFrameContext(origin), requestId: req.nonce };
   open.add(req.nonce);
   try {
@@ -44,9 +46,33 @@ async function handle(req: PasskeyRequest): Promise<void> {
   }
 }
 
+/**
+ * "Passkey in the autofill menu": stays open until the user picks one (src/content/autofill) or the page gives up.
+ * A new request replaces the old one, as in the browser.
+ */
+async function waitInMenu(req: Extract<PasskeyRequest, { kind: 'get' }>): Promise<void> {
+  const base = { source: MSG_SOURCE_BRIDGE, nonce: req.nonce } as const;
+  const origin = window.location.origin;
+  const first = await rpc('passkey.candidates', { options: req.options }).catch(() => null);
+  if (first?.error) return post({ ...base, dir: 'res', ok: false, declined: true });
+  inMenu = req.nonce;
+  setMenuRequest({
+    options: req.options,
+    pick: (itemId) => {
+      void rpc('passkey.get', { origin, frame: detectFrameContext(origin), options: req.options, requestId: req.nonce, itemId }).then((res) => {
+        if (!res.ok || !res.assertion) return; // password refused or window closed: the field still offers it
+        if (inMenu === req.nonce) setMenuRequest(undefined);
+        post({ ...base, dir: 'res', ok: true, kind: 'get', result: res.assertion as AssertionResultJSON });
+      }, () => {});
+    },
+  });
+}
+let inMenu = '';
+
 /** requests still waiting for an answer */
 const open = new Set<string>();
 const cancel = (nonce: string): void => {
+  if (inMenu === nonce) setMenuRequest(undefined);
   if (open.delete(nonce)) void rpc('passkey.cancel', { requestId: nonce }).catch(() => {});
 };
 

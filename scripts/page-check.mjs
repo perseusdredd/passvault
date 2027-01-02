@@ -25,6 +25,7 @@ const PAGES = {
   '/change': '<form id=f onsubmit="window.sent=1;return false"><label>Mevcut şifre<input type=password id=p></label><label>Yeni şifre<input type=password id=n></label><label>Yeni şifre (tekrar)<input type=password id=r></label><button>Save</button></form>',
   '/shadow': '<div id=h></div><script>h.attachShadow({mode:"open"}).innerHTML=\'<form><input name=username id=u><input type=password id=p><button>Go</button></form>\';h.shadowRoot.querySelector("form").onsubmit=()=>{window.sent=1;return false}</script>',
   '/blank': '<p>nothing here</p>',
+  '/passkey': '<form><input name=username id=u autocomplete="username webauthn"><button>Next</button></form>',
 };
 const server = createServer((q, s) => {
   const body = PAGES[new URL(q.url, 'http://x').pathname];
@@ -258,6 +259,24 @@ const checks = {
     t.equal(await windows(), 0);
     await p.ev('ac.abort()');
     await p.close();
+  },
+  'a saved passkey is offered under the field and signs in with one pick': async (t) => {
+    const p = await open(`${site}/blank`);
+    await p.ev(`window.r=navigator.credentials.create({publicKey:{challenge:new Uint8Array(16),rp:{name:'T'},user:{id:new Uint8Array(4),name:'ada',displayName:'Ada'},pubKeyCredParams:[{type:'public-key',alg:-7}]}}).then((c)=>c.id,(e)=>e.name);0`);
+    await sleep(1500);
+    const w = await connect((await targets()).find((x) => x.url.startsWith(`${extUrl}/consent.html`)).webSocketDebuggerUrl);
+    await w.ev(`document.querySelector('.pv-approve').click()`).catch(() => {});
+    const id = await p.ev('r');
+    await p.close();
+    const q = await open(`${site}/passkey`);
+    await q.ev(`window.got=null;navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(16)}}).then((c)=>{window.got=[c.id,c instanceof PublicKeyCredential,c.response.signature.byteLength>60]},(e)=>{window.got=e.name});0`);
+    await sleep(300);
+    await q.click('#u');
+    t.equal([await q.menu(), await windows()], [true, 0]);
+    await q.pickRow('#u');
+    t.equal(await q.ev('window.got'), [id, true, true]);
+    t.equal(await windows(), 0);
+    await q.close();
   },
   'a copied password leaves the clipboard on time': async (t) => {
     await home.cdp('Browser.grantPermissions', { origin: extUrl, permissions: ['clipboardReadWrite'] });

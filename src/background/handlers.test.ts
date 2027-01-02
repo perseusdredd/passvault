@@ -1338,6 +1338,26 @@ describe('passkeys on real sites', () => {
     expect(await auth()).toBe(0x19);
   });
 
+  it('in the menu: lists what fits the page, one pick signs without a window unless the site wants verification', async () => {
+    const s = await site();
+    const ids = [(await s.create('https://example.com', 'ada')).credential.id, (await s.create('https://example.com', 'bob')).credential.id];
+    const page = s.from('https://www.example.com');
+    const options = { challenge: 'AAAA', rpId: 'example.com', mediation: 'conditional' };
+    const { items } = await page('passkey.candidates', { options });
+    expect(items.map((i: { user: string }) => i.user).sort()).toEqual(['ada', 'bob']);
+    expect(await s.from('https://evil.test')('passkey.candidates', { options })).toEqual({ items: [], error: 'declined' });
+    s.asked.length = 0;
+    const pick = (more: object, itemId = items.find((i: { user: string }) => i.user === 'ada').id) => page('passkey.get', { origin: '', options: { ...options, ...more }, itemId });
+    expect((await pick({})).assertion.id).toBe(ids[0]);
+    expect(s.asked).toHaveLength(0);
+    expect((await pick({ userVerification: 'required' })).ok).toBe(false); // the window came, without a password
+    expect(s.asked).toHaveLength(1);
+    expect((await pick({}, 'someone-else')).ok).toBe(false);
+    expect((await page('passkey.get', { origin: '', options })).error).toBe('declined');
+    await s.store.lock();
+    expect((await page('passkey.candidates', { options })).items).toEqual([]);
+  });
+
   it('a request the page took back closes its window and approves nothing', async () => {
     const closed: number[] = [];
     const env = { openWindow: async () => 42, closeWindow: (id: number) => void closed.push(id), timeoutMs: 5000 };
