@@ -45,7 +45,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           {tr('onb.keyBody')}
         </p>
         <output className="secret-key mono" aria-label={tr('onb.keyLabel')}>{secretKey}</output>
-        <Button block onClick={() => { void copyText(secretKey, 60_000).then(setCopied); }}>
+        <Button block onClick={() => { void copyText(secretKey, 60).then(setCopied); }}>
           {copied ? tr('common.copied') : tr('onb.copyKey')}
         </Button>
         <label className="check">

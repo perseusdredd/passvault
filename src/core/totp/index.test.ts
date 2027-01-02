@@ -81,6 +81,14 @@ describe('parseOtpauth', () => {
     expect(r.code).toBe('287082');
     expect(r.secondsLeft).toBe(1);
   });
+  it('only Steam itself gets Steam codes', () => {
+    const t = 1_700_000_000_000;
+    const s = 'JBSWY3DPEHPK3PXP';
+    const plain = now(s, t).code;
+    expect(now(`otpauth://totp/GitHub:steamfan?secret=${s}&issuer=GitHub`, t).code).toBe(plain);
+    expect(now(`otpauth://totp/Steam:me?secret=${s}&issuer=Steam&digits=6`, t).code).toBe(plain);
+    expect(now(`steam://${s}`, t).code).toBe(now(`otpauth://totp/Steam:me?secret=${s}&issuer=Steam`, t).code);
+  });
   it('steam variant yields 5 chars from the Steam alphabet', () => {
     const code = now('otpauth://totp/Steam:me?secret=JBSWY3DPEHPK3PXP&issuer=Steam', 1_700_000_000_000).code;
     expect(code).toMatch(/^[2-9BCDFGHJKMNPQRTVWXY]{5}$/);

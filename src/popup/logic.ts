@@ -5,6 +5,8 @@
  */
 import type { Field, FieldKind, ItemMeta, ItemType, Section, VaultItem } from '@core/models/item';
 import type { GeneratorOptions } from '@/lib/rpc';
+import { foldSearch } from '@core/models/tag';
+import type { StringKey } from './strings';
 
 /* ------------------------------------------------------------------ types */
 
@@ -99,7 +101,7 @@ export function filterItems(items: readonly ItemMeta[], f: ListFilter = {}): Ite
     if (f.type && f.type !== 'all' && it.type !== f.type) return false;
     if (f.favoritesOnly && !it.favorite) return false;
     if (f.otpOnly && !it.otp) return false;
-    if (f.tag && !it.tags.includes(f.tag)) return false;
+    if (f.tag && !it.tags.some((t) => foldSearch(t) === foldSearch(f.tag!))) return false;
     return matchesQuery(it, f.query ?? '');
   });
 }
@@ -329,7 +331,7 @@ export function totpUrgent(secondsLeft: number): boolean {
 export function normalizeTotpInput(raw: string): string | null {
   const v = raw.trim();
   if (!v) return null;
-  if (/^otpauth:\/\//i.test(v)) return v;
+  if (/^(otpauth|steam):\/\//i.test(v)) return v;
   const secret = v.replace(/[\s-]/g, '').toUpperCase();
   if (/^[A-Z2-7]{8,}=*$/.test(secret)) return `otpauth://totp/PassVault?secret=${secret}`;
   return null;
@@ -438,14 +440,7 @@ export function isSecretField(field: Field): boolean {
   return !!field.concealed || field.kind === 'password';
 }
 
-export function parseTags(raw: string): string[] {
-  const seen = new Set<string>();
-  for (const t of raw.split(',')) {
-    const v = t.trim().toLowerCase();
-    if (v) seen.add(v);
-  }
-  return [...seen];
-}
+export { parseTags } from '@core/models/tag';
 
 export type ValidationCode = 'title' | 'fieldName' | 'uri' | 'totp';
 
@@ -938,6 +933,13 @@ export function parseSearch(q: string): ParsedSearch {
   }
   out.text = words.join(' ');
   return out;
+}
+
+/** What the lock screen says for a vault.unlock error code. */
+export function unlockErrorText(e: string | undefined, tr: (k: StringKey, vars?: Record<string, string | number>) => string): string {
+  const wait = /^throttled:(\d+)$/.exec(e ?? '')?.[1];
+  if (wait) return tr('unlock.wait', { n: wait });
+  return !e || e === 'Incorrect master password' ? tr('unlock.wrong') : e;
 }
 
 /** sessionStorage: wrong master passwords tried before the unlock that just succeeded (shown once in the list). */

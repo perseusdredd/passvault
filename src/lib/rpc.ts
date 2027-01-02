@@ -34,7 +34,9 @@ export interface RpcMap {
   'credentials.stage':   { req: { username: string; password: string }; res: { ok: true } };
   'credentials.pending': { req: {};                                   res: { action: 'new' | 'update' | 'none'; username: string; host: string } };
   'credentials.commit':  { req: { accept: boolean };                  res: { saved: 'created' | 'updated' | 'none' } };
-  'totp.now':           { req: { id: string };                   res: { code: string; secondsLeft: number } | { code: null } };
+  /** hotp: counter-based code: no countdown, `totp.next` moves to the following one */
+  'totp.now':           { req: { id: string };                   res: { code: string; secondsLeft: number; hotp?: true } | { code: null } };
+  'totp.next':          { req: { id: string };                   res: { code: string } | { code: null } };
   'generator.password': { req: GeneratorOptions;                 res: { password: string } };
   'vaults.list':        { req: {};                               res: { vaults: Vault[] } };
   // --- settings ---

@@ -29,7 +29,10 @@ export async function readZip(buf: Uint8Array): Promise<Map<string, Uint8Array>>
     const name = new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nameLen));
     p += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue;
-    if (usize > MAX_ENTRY) throw new Error('zip entry too large');
+    if (usize > MAX_ENTRY) {
+      if (name.startsWith('files/')) continue; // one huge attachment must not stop the whole import (the importer reports it)
+      throw new Error('zip entry too large');
+    }
     const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
     const raw = buf.subarray(start, start + csize);
     if (method === 0) out.set(name, raw);

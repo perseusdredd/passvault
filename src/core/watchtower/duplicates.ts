@@ -87,6 +87,8 @@ export function mergeItems(keep: VaultItem, others: VaultItem[], now: number): V
     const have = new Set(
       [...allFields(out).map((f) => f.value), out.totp ?? ''].filter((v) => v !== ''),
     );
+    // before the fields: importers also keep the TOTP as a field, which would then pass for "already there"
+    if (!out.totp?.trim() && o.totp?.trim()) { out.totp = o.totp; have.add(o.totp); }
     const extra: Field[] = [];
     for (const f of allFields(o)) {
       if (f.value === '' || have.has(f.value)) continue;
@@ -94,8 +96,7 @@ export function mergeItems(keep: VaultItem, others: VaultItem[], now: number): V
       extra.push({ ...f, id: `m-${o.id}-${f.id}` });
     }
     if (o.totp?.trim() && !have.has(o.totp)) {
-      if (!out.totp?.trim()) out.totp = o.totp;
-      else extra.push({ id: `m-${o.id}-totp`, label: 'One-time password', kind: 'otp', value: o.totp, concealed: true });
+      extra.push({ id: `m-${o.id}-totp`, label: 'One-time password', kind: 'otp', value: o.totp, concealed: true });
     }
     if (extra.length) {
       const section: Section = { id: `merged-${o.id}`, title: `Merged from: ${o.title}`, fields: extra };

@@ -39,7 +39,6 @@ export const iosStrings = {
   'ios.discardQ': { tr: 'Değişiklikler silinsin mi?', en: 'Discard changes?' },
   'ios.discard': { tr: 'Değişiklikleri sil', en: 'Discard changes' },
   'ios.keepEditing': { tr: 'Düzenlemeye dön', en: 'Keep editing' },
-  'ios.wait': { tr: 'Çok fazla yanlış deneme. {n} sn sonra tekrar dene.', en: 'Too many wrong attempts. Try again in {n} s.' },
   'ios.coreFailed': { tr: 'Kasa açılamadı', en: 'The vault could not be opened' },
   'ios.reused': { tr: 'Zayıf ya da tekrar eden parolaları bul', en: 'Find weak or reused passwords' },
   'ios.addSite': { tr: 'Web sitesi ekle', en: 'Add website' },

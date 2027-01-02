@@ -9,7 +9,7 @@ import {
 } from '../logic';
 
 type Msg = { kind: 'idle' } | { kind: 'ok'; msg: string } | { kind: 'error'; msg: string };
-interface Pending { preview: ImportPreview; items: VaultItem[] }
+interface Pending { preview: ImportPreview; items: VaultItem[]; leftOut: string[] }
 
 export function ImportExportSection({ locale }: { locale: Settings['locale'] }) {
   const L = (k: StringKey) => label(locale, k);
@@ -26,7 +26,7 @@ export function ImportExportSection({ locale }: { locale: Settings['locale'] }) 
       return;
     }
     setMsg({ kind: 'idle' });
-    setPending({ preview: previewItems(parsed.format, parsed.items), items: parsed.items });
+    setPending({ preview: previewItems(parsed.format, parsed.items), items: parsed.items, leftOut: parsed.leftOut ?? [] });
   };
 
   const handleFile = async (file: File | undefined) => {
@@ -150,6 +150,7 @@ export function ImportExportSection({ locale }: { locale: Settings['locale'] }) 
               <li key={i}>{t}</li>
             ))}
           </ul>
+          {pending.leftOut.length ? <p className="pv-msg pv-warn">{L('leftOut')}: {pending.leftOut.join(', ')}</p> : null}
           <div className="pv-actions">
             <Button variant="primary" disabled={busy} onClick={() => void confirmImport()}>
               {L('confirmImport')}

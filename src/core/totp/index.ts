@@ -80,12 +80,11 @@ function defaults(secret: string): OtpParams {
   };
 }
 
-function isSteamText(s?: string): boolean {
-  return !!s && /steam/i.test(s);
-}
 
 export function parseOtpauth(uri: string): OtpParams {
   const trimmed = uri.trim();
+  // Bitwarden writes Steam Guard secrets this way
+  if (/^steam:\/\//i.test(trimmed)) return { ...defaults(trimmed.slice(8)), digits: 5, steam: true };
   if (!/^otpauth:\/\//i.test(trimmed)) {
     return defaults(trimmed);
   }
@@ -111,8 +110,11 @@ export function parseOtpauth(uri: string): OtpParams {
     throw new Error('Unsupported algorithm');
   }
 
-  const steam = isSteamText(issuer) || isSteamText(label) || q.get('encoder')?.toLowerCase() === 'steam';
-  const digits = q.has('digits') ? Number(q.get('digits')) : steam ? 5 : 6;
+  // Only Steam itself: "SteamGrid" or an account called steamfan are ordinary 6-digit codes, and so is anything that asks for 6-8 digits.
+  const digitsRaw = q.has('digits') ? Number(q.get('digits')) : undefined;
+  const steam = q.get('encoder')?.toLowerCase() === 'steam'
+    || ((issuer ?? label).trim().toLowerCase() === 'steam' && ![6, 7, 8].includes(digitsRaw ?? 5));
+  const digits = digitsRaw ?? (steam ? 5 : 6);
   if (!steam && ![6, 7, 8].includes(digits)) throw new Error('Unsupported digits');
   const period = q.has('period') ? Number(q.get('period')) : 30;
   if (!Number.isInteger(period) || period <= 0) throw new Error('Invalid period');
@@ -153,7 +155,7 @@ function hotp(params: OtpParams, counter: number): string {
   const d = hotpDigest(params, counter);
   const bin =
     ((d[0]! & 0x7f) << 24) | (d[1]! << 16) | (d[2]! << 8) | d[3]!;
-  if (params.steam || isSteamText(params.issuer) || isSteamText(params.label)) {
+  if (params.steam) {
     let n = bin >>> 0;
     let out = '';
     for (let i = 0; i < 5; i++) {

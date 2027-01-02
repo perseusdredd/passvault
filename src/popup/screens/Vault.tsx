@@ -225,7 +225,11 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
 
   const copyTotp = useCallback(async (it: ItemMeta) => {
     const title = it.title || tr('common.untitled');
-    const r = await call('totp.now', { id: it.id });
+    let r = await call('totp.now', { id: it.id });
+    if (r.ok && r.data.code !== null && r.data.hotp) { // counter-based: each copy must be a code not handed out before
+      const n = await call('totp.next', { id: it.id });
+      r = n.ok && n.data.code !== null ? { ok: true, data: { code: n.data.code, secondsLeft: 0 } } : n.ok ? { ok: true, data: { code: null } } : n;
+    }
     if (!r.ok) { setError(r.error); if (isLockedError(r.error)) onLocked(); return; }
     if (r.data.code === null) { setNotice(tr('keys.noTotp', { title })); return; }
     touch(it.id);

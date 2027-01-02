@@ -89,3 +89,13 @@ describe('mergeItems', () => {
     expect(m.notes).toBeUndefined();
   });
 });
+
+it('keeps the 2FA slot when the importer also stored it as a field', () => {
+  const totp = 'otpauth://totp/x?secret=ABC';
+  const base = { type: 'login' as const, title: 'A', vaultId: 'v', tags: [], favorite: false, archived: false, trashed: false, createdAt: 1, updatedAt: 1, uris: [] };
+  const keep = { ...base, id: 'k', sections: [] };
+  const other = { ...base, id: 'o', totp, sections: [{ id: 's', fields: [{ id: 'f', label: 'one-time password', kind: 'otp' as const, value: totp }] }] };
+  const m = mergeItems(keep, [other], 2);
+  expect(m.totp).toBe(totp);
+  expect(m.sections).toEqual([]);
+});

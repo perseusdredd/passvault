@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ItemMeta } from '@core/models/item';
 import {
-  filterItems, groupItems, groupLetter, formatTotp, relativeTime, passwordStrength,
+  filterItems, unlockErrorText, groupItems, groupLetter, formatTotp, relativeTime, passwordStrength,
   totpFraction, ringOffset, secondsUntil, totpUrgent, normalizeTotpInput, newItem,
   validateItem, prepareForSave, parseTags, fieldInputType, safeHref, hostOf, isLockedError,
   avatarHue, initialOf, sortItems, hasTotp, templateSections, typeLabel, ibanValid, EDITABLE_TYPES, groupFour, isGroupedField, editorKeyAction, parseSearch, visibleTags,
@@ -531,5 +531,18 @@ describe('buildEmergencyKit', () => {
   it('handles null/undefined accountId', () => {
     expect(buildEmergencyKit('K', null, 'd')).not.toContain('Account ID');
     expect(buildEmergencyKit('K', undefined, 'd')).toContain('Secret Key: K');
+  });
+});
+
+describe('tags and lock screen text', () => {
+  it('a tag matches however its case or Turkish i was typed', () => {
+    expect(parseTags('İş, IT')).toEqual(['iş', 'it']);
+    const m = { id: 'a', type: 'login', title: 'x', vaultId: 'v', tags: ['Iş', 'dev'], favorite: false, archived: false, trashed: false, createdAt: 0, updatedAt: 0 } as const;
+    expect(filterItems([{ ...m, tags: [...m.tags] }], { tag: 'iş' })).toHaveLength(1);
+  });
+  it('never shows the raw unlock error codes', () => {
+    const tr = (k: string, v?: Record<string, string | number>) => `${k}${v ? `:${v.n}` : ''}`;
+    expect(unlockErrorText('throttled:900', tr)).toBe('unlock.wait:900');
+    expect(unlockErrorText('Incorrect master password', tr)).toBe('unlock.wrong');
   });
 });

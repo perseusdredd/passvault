@@ -2,9 +2,11 @@ import { contentKey } from '@core/portability/dedupe';
 import type { RpcHandlers, SenderContext } from '@/lib/rpc';
 import type { VaultStore } from '@core/vault/types';
 import { profileValues, PROFILE_TYPES } from '@core/vault/profile';
-import { uriMatchesOrigin, b64DecodedLength, baseDomain, siteNeverFill } from '@core/vault/store';
+import { uriMatchesOrigin, b64DecodedLength, baseDomain, itemOtp, siteNeverFill } from '@core/vault/store';
 import type { Settings } from '@core/models/settings';
 import { totpNow } from '@core/rs';
+import { parseOtpauth } from '@core/totp';
+import { foldSearch, parseTags } from '@core/models/tag';
 import { generate } from '@core/generator';
 import type { VaultItem, PasskeyRecord } from '@core/models/item';
 import { createCredential, getAssertion, resolveRpId, isDeclined } from '@/content/passkey/webauthn';
@@ -34,6 +36,9 @@ const MAX_MIME_LEN = 255;
 const MAX_INBOX_RECORDS = 200;
 const MAX_INBOX_BYTES = 8 * 1024 * 1024;
 /** device-bound quick-unlock record (chrome.storage.local, never synced, never logged) */
+/** Counter-based one-time password (RFC 4226). */
+const isHotp = (secret: string): boolean => /^otpauth:\/\/hotp\//i.test(secret.trim());
+
 const QUICK_KEY = 'pv:quick';
 const B64_RE =/^[A-Za-z0-9+/]*={0,2}$/;
 type ShareData = NonNullable<ReturnType<typeof parseSharePayload>>['data'];
@@ -758,12 +763,29 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
     'totp.now': async ({ id }, ctx) => {
       await requireItemForSender(id, ctx);
       const item = await store.getItem(id);
-      if (!item?.totp) return { code: null };
+      const secret = item && itemOtp(item);
+      if (!secret) return { code: null };
       try {
-        return totpNow(item.totp);
+        return { ...totpNow(secret), ...(isHotp(secret) ? { hotp: true as const } : {}) };
       } catch {
         return { code: null };
       }
+    },
+
+    // the counter is saved before the code is shown: a server never accepts the same one twice
+    'totp.next': async ({ id }) => {
+      const item = await store.getItem(id);
+      const secret = item && itemOtp(item);
+      if (!item || !secret || !isHotp(secret)) return { code: null };
+      const p = parseOtpauth(secret);
+      const u = new URL(secret.trim());
+      u.searchParams.set('counter', String(p.counter + 1));
+      const next = u.toString();
+      const code = totpNow(next).code;
+      const sections = item.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.value === secret ? { ...f, value: next } : f)) }));
+      await store.saveItem({ ...item, sections, ...(item.totp === secret ? { totp: next } : {}) });
+      sync.schedule();
+      return { code };
     },
 
     'generator.password': async (opts) => ({ password: generate(opts) }),
@@ -863,15 +885,15 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
 
     // tags live inside each item: rewrite every item (trash included) that carries the tag
     'tags.rename': async ({ from, to }) => {
-      const src = typeof from === 'string' ? from.trim().toLowerCase() : '';
-      const dst = typeof to === 'string' ? to.trim().toLowerCase() : '';
-      if (!src || !dst || dst.length > 40 || /[,\n]/.test(dst)) return { ok: false, changed: 0, error: 'invalid' };
-      return { ok: true, changed: await retag((tags) => tags.includes(src) ? [...new Set(tags.map((t) => (t === src ? dst : t)))] : null) };
+      const src = typeof from === 'string' ? foldSearch(from.trim()) : '';
+      const dst = typeof to === 'string' ? parseTags(to) : [];
+      if (!src || dst.length !== 1 || dst[0]!.length > 40 || to.includes('\n')) return { ok: false, changed: 0, error: 'invalid' };
+      return { ok: true, changed: await retag((tags) => tags.some((t) => foldSearch(t) === src) ? [...new Set(tags.map((t) => (foldSearch(t) === src ? dst[0]! : t)))] : null) };
     },
     'tags.delete': async ({ tag }) => {
-      const t0 = typeof tag === 'string' ? tag.trim().toLowerCase() : '';
+      const t0 = typeof tag === 'string' ? foldSearch(tag.trim()) : '';
       if (!t0) return { ok: false, changed: 0 };
-      return { ok: true, changed: await retag((tags) => (tags.includes(t0) ? tags.filter((t) => t !== t0) : null)) };
+      return { ok: true, changed: await retag((tags) => (tags.some((t) => foldSearch(t) === t0) ? tags.filter((t) => foldSearch(t) !== t0) : null)) };
     },
 
     // re-reads the trash itself: a live item can never be purged this way
@@ -960,7 +982,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         // M8: fresh id; drop caller-supplied history and timestamps.
         const { history: _h, createdAt: _c, updatedAt: _u, ...rest } = raw;
         const ts = Date.now();
-        fresh.push({ ...rest, id: crypto.randomUUID(), vaultId, createdAt: ts, updatedAt: ts });
+        fresh.push({ ...rest, tags: parseTags(raw.tags), id: crypto.randomUUID(), vaultId, createdAt: ts, updatedAt: ts });
       }
       const imported = (await store.saveItems(fresh)).length; // one storage write for the whole file
       if (imported) sync.schedule();

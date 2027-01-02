@@ -748,7 +748,7 @@ describe('list subtitles', () => {
 
 describe('search folding (Turkish)', () => {
   it('matches without accents and across dotted/dotless i', async () => {
-    const { foldSearch } = await import('./store');
+    const { foldSearch } = await import('@core/models/tag');
     expect(foldSearch('İstanbul IŞIK Şifre Çağrı Ödeme Üye')).toBe('istanbul isik sifre cagri odeme uye');
     const store = mk();
     await store.create('pw');

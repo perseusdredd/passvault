@@ -23,3 +23,10 @@ describe('import de-duplication key', () => {
     expect(contentKey({ ...base(), totp: 'otpauth://totp/x?secret=ABC' })).not.toBe(k);
   });
 });
+
+it('keeps two passkeys or documents that differ only in the key or the file', () => {
+  const passkey = (credentialId: string) => ({ ...base(), type: 'passkey' as const, passkey: { credentialId, rpId: 'a.com', userHandle: '', userName: 'me', privateKey: '', publicKey: '', signCount: 0, createdAt: 1 } });
+  expect(contentKey(passkey('a'))).not.toBe(contentKey(passkey('b')));
+  const file = (dataB64: string) => ({ ...base(), attachments: [{ id: 'x', name: 'a.pdf', mime: '', size: 1, dataB64 }] });
+  expect(contentKey(file('AA=='))).not.toBe(contentKey(file('AQ==')));
+});

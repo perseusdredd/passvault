@@ -217,3 +217,61 @@ describe('Apple Passwords and Firefox CSV', () => {
     expect(items[0]!.sections.flatMap((s) => s.fields).find((x) => x.label === 'username')?.value).toBe('duru@x.com');
   });
 });
+
+describe('secrets the importers used to drop', () => {
+  it('reads semicolon CSVs and Bitwarden / KeePass 1 / Dashlane column names', async () => {
+    const { parseImport } = await import('@/options/logic');
+    const one = (csv: string) => { const r = parseImport(csv, 'x.csv'); if (!r.ok) throw new Error(r.error); return r.items[0]!; };
+    const semi = one('title;url;username;password\nSite;https://a.com;u;p,1');
+    expect([semi.title, f(semi, 'username'), f(semi, 'password')]).toEqual(['Site', 'u', 'p,1']);
+    const bw = one('folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\nWork,1,login,Site,n,PIN: 1234,0,https://a.com,u,p,JBSWY3DPEHPK3PXP');
+    expect([bw.title, f(bw, 'username'), f(bw, 'password'), bw.totp, bw.tags, bw.uris[0]?.href]).toEqual(['Site', 'u', 'p', 'JBSWY3DPEHPK3PXP', ['Work'], 'https://a.com']);
+    expect(bw.notes).toBe('n\nfields: PIN: 1234');
+    const kp = one('"Account","Login Name","Password","Web Site","Comments"\n"Site","u","p","https://a.com","c"');
+    expect([kp.title, f(kp, 'username'), f(kp, 'password'), kp.notes]).toEqual(['Site', 'u', 'p', 'c']);
+    const dash = one('username,username2,username3,title,password,note,url,category,otpUrl\nu,u2,,Site,p,c,https://a.com,Work,otpauth://totp/x?secret=ABC');
+    expect([dash.notes, dash.totp]).toEqual(['c\nusername2: u2', 'otpauth://totp/x?secret=ABC']);
+    expect(parseImport('foo,bar\n1,2', 'x.csv')).toEqual({ ok: false, error: 'csvColumns' });
+  });
+
+  it("round-trips PassVault's own plain JSON export and refuses Bitwarden's encrypted one", async () => {
+    const { parseImport } = await import('@/options/logic');
+    const item = importGenericCsv('title,url,username,password\nSite,https://a.com,u,p', { title: 'title', url: 'url', username: 'username', password: 'password' });
+    const r = parseImport(exportJson(item), 'x.json');
+    expect(r.ok && r.format).toBe('passvault');
+    expect(r.ok && r.items).toEqual(item);
+    expect(parseImport('{"encrypted": true, "items": [{"type":1,"name":"2.abc|x"}]}', 'x.json')).toEqual({ ok: false, error: 'bwEncrypted' });
+  });
+
+  it('Bitwarden SSH keys and passkeys', async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const b64u = (b: ArrayBuffer) => Buffer.from(b).toString('base64url');
+    const pkcs8 = b64u(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+    const left: string[] = [];
+    const cred = { credentialId: '00112233-4455-6677-8899-aabbccddeeff', keyCurve: 'P-256', keyValue: pkcs8, rpId: 'a.com', userHandle: 'dXNlcg', userName: 'me', counter: '0', creationDate: '2026-01-01T00:00:00Z' };
+    const items = importBitwarden({ items: [
+      { type: 1, name: 'Site', login: { username: 'u', fido2Credentials: [cred, { ...cred, keyValue: 'AA' }] } },
+      { type: 5, name: 'Key', sshKey: { privateKey: 'PRIV', publicKey: 'PUB', keyFingerprint: 'FP' } },
+    ] }, 'v', left);
+    expect(items.map((i) => i.type)).toEqual(['login', 'passkey', 'sshKey']);
+    expect(items[1]!.passkey).toMatchObject({ credentialId: 'ABEiM0RVZneImaq7zN3u_w', rpId: 'a.com', userName: 'me', userHandle: 'dXNlcg', privateKey: pkcs8 });
+    expect(items[1]!.passkey!.publicKey).toBe(b64u(await crypto.subtle.exportKey('spki', pair.publicKey)));
+    expect(left).toEqual(['Site: passkey']);
+    expect(items[2]!.sections[0]!.fields.map((x) => [x.label, x.value, !!x.concealed])).toEqual([['private key', 'PRIV', true], ['public key', 'PUB', false], ['fingerprint', 'FP', false]]);
+  });
+
+  it('1pux: SSH key, dates as ISO, oversized attachments reported', () => {
+    const left: string[] = [];
+    const [it1] = import1Pux({ vaults: [{ items: [{ categoryUuid: '114', overview: { title: 'K' }, details: {
+      documentAttributes: { documentId: 'd1', fileName: 'big.bin' },
+      sections: [{ fields: [
+        { title: 'private key', value: { sshKey: { privateKey: 'PRIV', metadata: { publicKey: 'PUB', fingerprint: 'FP' } } } },
+        { title: 'valid from', value: { date: 1_767_225_600 } },
+      ] }],
+    } }] }] }, 'v', new Map([['files/d1__big.bin', new Uint8Array(6 * 1024 * 1024)]]), left);
+    expect(it1!.type).toBe('sshKey');
+    expect(f(it1!, 'private key')).toBe('PRIV');
+    expect(f(it1!, 'valid from')).toBe('2026-01-01');
+    expect(left).toEqual(['K: big.bin']);
+  });
+});

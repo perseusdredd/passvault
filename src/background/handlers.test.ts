@@ -290,6 +290,17 @@ describe('background handlers via dispatch', () => {
     });
   });
 
+  it('counter-based 2FA: each next code moves the saved counter, in the OTP field of an imported item too', async () => {
+    const { call } = ctx;
+    await call('vault.create', { masterPassword: 'm' });
+    const uri = 'otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0';
+    const { id } = await call('items.save', { item: { ...item(), sections: [{ id: 's', fields: [{ id: 'o', label: 'otp', kind: 'otp' as const, value: uri }] }] } });
+    expect(await call('totp.now', { id })).toMatchObject({ code: '755224', hotp: true });
+    expect(await call('totp.next', { id })).toEqual({ code: '287082' });
+    expect(await call('totp.next', { id })).toEqual({ code: '359152' });
+    expect(await call('totp.now', { id })).toMatchObject({ code: '359152' });
+  });
+
   describe('import de-duplication', () => {
     it('skips items whose content is already in the vault or earlier in the same file', async () => {
       const { call } = ctx;

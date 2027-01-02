@@ -103,18 +103,13 @@ export function ItemDetail({ id, onBack, onEdit, onHistory, onChanged, onLocked,
     return () => window.removeEventListener('keydown', onKey);
   }, [item, onEdit]);
 
-  const toggleFavorite = async () => {
+  const toggle = async (flag: 'favorite' | 'archived') => {
     if (!item) return;
-    const next = { ...item, favorite: !item.favorite, updatedAt: Date.now() };
-    const r = await call('items.save', { item: next });
-    if (!r.ok) return fail(r.error);
-    setItem(next);
-    onChanged();
-  };
-
-  const toggleArchive = async () => {
-    if (!item) return;
-    const next = { ...item, archived: !item.archived, updatedAt: Date.now() };
+    // from the vault, not from this screen: a sync or another window may have changed the item since it was opened
+    const cur = await call('items.get', { id });
+    if (!cur.ok) return fail(cur.error);
+    if (!cur.data.item) return fail(tr('detail.gone'));
+    const next = { ...cur.data.item, [flag]: !item[flag], updatedAt: Date.now() };
     const r = await call('items.save', { item: next });
     if (!r.ok) return fail(r.error);
     setItem(next);
@@ -140,7 +135,7 @@ export function ItemDetail({ id, onBack, onEdit, onHistory, onChanged, onLocked,
         <div className="bar-spacer" />
         {item ? (
           <>
-            <button type="button" className="icon-btn" onClick={() => { void toggleFavorite(); }} aria-pressed={item.favorite} aria-label={item.favorite ? tr('detail.favRemove') : tr('detail.favAdd')}>
+            <button type="button" className="icon-btn" onClick={() => { void toggle('favorite'); }} aria-pressed={item.favorite} aria-label={item.favorite ? tr('detail.favRemove') : tr('detail.favAdd')}>
               <Star size={16} aria-hidden="true" fill={item.favorite ? 'currentColor' : 'none'} />
             </button>
             <Button size="sm" variant="ghost" onClick={onHistory} title={tr('detail.history')}><History size={15} aria-hidden="true" /><span className="lbl">{tr('detail.history')}</span></Button>
@@ -256,7 +251,7 @@ export function ItemDetail({ id, onBack, onEdit, onHistory, onChanged, onLocked,
               <Button size="sm" variant="ghost" disabled={duplicating} onClick={() => { void duplicate(); }}>
                 <Copy size={14} aria-hidden="true" />{tr('detail.duplicate')}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => { void toggleArchive(); }}>
+              <Button size="sm" variant="ghost" onClick={() => { void toggle('archived'); }}>
                 {item.archived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
                 {item.archived ? tr('detail.unarchive') : tr('detail.archive')}
               </Button>

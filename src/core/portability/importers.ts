@@ -1,5 +1,5 @@
 import { parseOtpauth } from '@core/totp';
-import type { Field, FieldKind, ItemType, Section, Uri, VaultItem } from '@core/models/item';
+import type { Field, FieldKind, ItemType, PasskeyRecord, Section, Uri, VaultItem } from '@core/models/item';
 import { parse } from './csv';
 import { b64encode } from '@core/crypto/b64';
 
@@ -32,7 +32,7 @@ function mkItem(
   vaultId: string,
   type: ItemType,
   title: string,
-  o: { uris?: string[]; sections?: Section[]; notes?: string; totp?: string; tags?: string[]; favorite?: boolean; archived?: boolean; trashed?: boolean; attachments?: VaultItem['attachments']; createdAt?: number; updatedAt?: number },
+  o: { uris?: string[]; passkey?: PasskeyRecord; sections?: Section[]; notes?: string; totp?: string; tags?: string[]; favorite?: boolean; archived?: boolean; trashed?: boolean; attachments?: VaultItem['attachments']; createdAt?: number; updatedAt?: number },
 ): VaultItem {
   const now = Date.now();
   const item: VaultItem = {
@@ -51,6 +51,7 @@ function mkItem(
   };
   if (o.notes) item.notes = o.notes;
   if (o.totp) item.totp = o.totp;
+  if (o.passkey) item.passkey = o.passkey;
   if (o.attachments?.length) item.attachments = o.attachments;
   return item;
 }
@@ -76,7 +77,7 @@ const PUX_TYPES: Record<string, ItemType> = {
   '005': 'password', '006': 'document', '100': 'license', '101': 'bankAccount',
   '102': 'database', '103': 'driverLicense', '104': 'license', '105': 'identity',
   '106': 'passport', '107': 'identity', '108': 'ssn', '109': 'wirelessRouter',
-  '110': 'server', '111': 'emailAccount', '112': 'apiCredential', '113': 'medicalRecord',
+  '110': 'server', '111': 'emailAccount', '112': 'apiCredential', '113': 'medicalRecord', '114': 'sshKey',
 };
 
 const ADDR_LABELS: Record<string, string> = { street: 'Address', city: 'City', state: 'State', zip: 'Postal code', country: 'Country' };
@@ -93,7 +94,8 @@ function puxValue(v: unknown): { kind: FieldKind; value: string; concealed: bool
       case 'email': return { kind: 'email', value: isObj(raw) ? str(raw['email_address']) : value, concealed: false };
       case 'url': return { kind: 'url', value, concealed: false };
       case 'phone': return { kind: 'phone', value, concealed: false };
-      case 'date': return { kind: 'date', value, concealed: false };
+      // epoch seconds -> the YYYY-MM-DD the editor's date input and the expiry check read
+      case 'date': return { kind: 'date', value: /^-?\d{1,11}$/.test(value) ? new Date(+value * 1000).toISOString().slice(0, 10) : value, concealed: false };
       case 'monthYear': return { kind: 'monthYear', value: /^\d{6}$/.test(value) ? `${value.slice(4)}/${value.slice(0, 4)}` : value, concealed: false };
       case 'creditCardNumber': return { kind: 'number', value, concealed: true };
       case 'creditCardType': case 'menu': case 'gender': return { kind: 'text', value, concealed: false };
@@ -107,7 +109,11 @@ function puxValue(v: unknown): { kind: FieldKind; value: string; concealed: bool
 
 function isOtpAuth(v: string): boolean { return v.startsWith('otpauth://'); }
 
-function puxItem(raw: Obj, vaultId: string, files?: Map<string, Uint8Array>): VaultItem | null {
+function sshFields(privateKey: string, publicKey: string, fingerprint: string): Field[] {
+  return [mkField('private key', 'password', privateKey, true), mkField('public key', 'text', publicKey), mkField('fingerprint', 'text', fingerprint)].filter((f) => f.value !== '');
+}
+
+function puxItem(raw: Obj, vaultId: string, files: Map<string, Uint8Array> | undefined, leftOut: string[]): VaultItem | null {
   const it = isObj(raw['item']) ? (raw['item'] as Obj) : raw;
   const overview = isObj(it['overview']) ? (it['overview'] as Obj) : {};
   const details = isObj(it['details']) ? (it['details'] as Obj) : {};
@@ -146,6 +152,12 @@ function puxItem(raw: Obj, vaultId: string, files?: Map<string, Uint8Array>): Va
         for (const [k, l] of Object.entries(ADDR_LABELS)) if (str(a[k])) fields.push(mkField(l, 'text', str(a[k])));
         continue;
       }
+      const ssh = isObj(f['value']) ? (f['value'] as Obj)['sshKey'] : undefined;
+      if (isObj(ssh)) {
+        const meta = isObj(ssh['metadata']) ? (ssh['metadata'] as Obj) : {};
+        fields.push(...sshFields(str(ssh['privateKey']) || str(meta['privateKey']), str(meta['publicKey']), str(meta['fingerprint'])));
+        continue;
+      }
       if (pv.kind === 'otp') { if (!totp) totp = pv.value; }
       else if (pv.kind === 'text' && isOtpAuth(pv.value)) { if (!totp) totp = pv.value; }
       fields.push(mkField(label, pv.kind, pv.value, pv.concealed));
@@ -166,9 +178,9 @@ function puxItem(raw: Obj, vaultId: string, files?: Map<string, Uint8Array>): Va
     const key = files && docId ? [...files.keys()].find((k) => k.startsWith(`files/${docId}`)) : undefined;
     const data = key ? files!.get(key) : undefined;
     // same limits as the vault: 5 MB/file, 20 MB/item
-    if (!data || data.length > 5 * 1024 * 1024 || total + data.length > 20 * 1024 * 1024) continue;
-    total += data.length;
     const name = str(d['fileName']) || str(d['name']) || 'file';
+    if (!data || data.length > 5 * 1024 * 1024 || total + data.length > 20 * 1024 * 1024) { leftOut.push(`${title || 'Untitled'}: ${name}`); continue; }
+    total += data.length;
     attachments.push({ id: uuid(), name, mime: 'application/octet-stream', size: data.length, dataB64: b64encode(data) });
   }
 
@@ -187,7 +199,8 @@ function puxItem(raw: Obj, vaultId: string, files?: Map<string, Uint8Array>): Va
   });
 }
 
-export function import1Pux(exportData: unknown, defaultVaultId = 'default', files?: Map<string, Uint8Array>): VaultItem[] {
+/** `leftOut` collects "item: file" names of attachments that are missing or over the size limits. */
+export function import1Pux(exportData: unknown, defaultVaultId = 'default', files?: Map<string, Uint8Array>, leftOut: string[] = []): VaultItem[] {
   const out: VaultItem[] = [];
   if (!isObj(exportData)) return out;
   const vaults: unknown[] = [];
@@ -197,7 +210,7 @@ export function import1Pux(exportData: unknown, defaultVaultId = 'default', file
     if (!isObj(v)) continue;
     for (const it of arr(v['items'])) {
       if (!isObj(it)) continue;
-      const m = puxItem(it, defaultVaultId, files);
+      const m = puxItem(it, defaultVaultId, files, leftOut);
       if (m) out.push(m);
     }
   }
@@ -206,7 +219,33 @@ export function import1Pux(exportData: unknown, defaultVaultId = 'default', file
 
 // ---------------------------------------------------------------- Bitwarden
 
-export function importBitwarden(json: unknown, defaultVaultId = 'default'): VaultItem[] {
+const unb64 = (s: string): Uint8Array => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const b64url = (b: Uint8Array): string => b64encode(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** SubjectPublicKeyInfo header of an uncompressed P-256 point. */
+const P256_SPKI = Uint8Array.from([0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00]);
+
+/** Bitwarden fido2Credentials entry -> our passkey record; null when it is not a P-256 key we can use. */
+function bwPasskey(c: Obj): PasskeyRecord | null {
+  if (str(c['keyCurve']) !== 'P-256' || !str(c['rpId'])) return null;
+  try {
+    const id = str(c['credentialId']);
+    // a GUID for Bitwarden's own passkeys, "b64.<base64url>" for ones it imported
+    const raw = id.startsWith('b64.') ? unb64(id.slice(4)) : Uint8Array.from(id.replace(/-/g, '').match(/../g) ?? [], (h) => parseInt(h, 16));
+    const key = unb64(str(c['keyValue']));
+    const point = key.subarray(-65); // PKCS#8 as WebCrypto writes it ends with the public point
+    if (!raw.length || key.length < 100 || point[0] !== 4) return null;
+    return {
+      credentialId: b64url(raw), rpId: str(c['rpId']), userHandle: b64url(unb64(str(c['userHandle']))), userName: str(c['userName']),
+      privateKey: b64url(key), publicKey: b64url(Uint8Array.from([...P256_SPKI, ...point])),
+      signCount: Number(c['counter']) || 0, createdAt: Date.parse(str(c['creationDate'])) || Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** `leftOut` collects names of passkeys that could not be read. */
+export function importBitwarden(json: unknown, defaultVaultId = 'default', leftOut: string[] = []): VaultItem[] {
   let data: unknown = json;
   if (typeof json === 'string') {
     try { data = JSON.parse(json); } catch { return []; }
@@ -250,6 +289,11 @@ export function importBitwarden(json: unknown, defaultVaultId = 'default'): Vaul
       ];
       sections.push(section('Identity', labels.map(([k, kind]) => mkField(k, kind, str(id[k])))));
     }
+    else if (t === 5 && isObj(raw['sshKey'])) {
+      const k = raw['sshKey'] as Obj;
+      type = 'sshKey';
+      sections.push(section('SSH key', sshFields(str(k['privateKey']), str(k['publicKey']), str(k['keyFingerprint']) || str(k['fingerprint']))));
+    }
     const custom: Field[] = [];
     for (const f of arr(raw['fields'])) {
       if (!isObj(f)) continue;
@@ -269,6 +313,13 @@ export function importBitwarden(json: unknown, defaultVaultId = 'default'): Vaul
       tags: folder ? [folder] : [],
       favorite: raw['favorite'] === true,
     }));
+    // passkeys are items of their own here
+    for (const c of arr(isObj(raw['login']) ? (raw['login'] as Obj)['fido2Credentials'] : null)) {
+      if (!isObj(c)) continue;
+      const passkey = bwPasskey(c);
+      if (!passkey) { leftOut.push(`${str(raw['name']) || str(c['rpId'])}: passkey`); continue; }
+      out.push(mkItem(defaultVaultId, 'passkey', passkey.userName ? `${passkey.rpId} — ${passkey.userName}` : passkey.rpId, { uris: [`https://${passkey.rpId}`], passkey }));
+    }
   }
   return out;
 }
@@ -302,7 +353,7 @@ function loginFromCols(
 ): VaultItem {
   const isNote = o.url === 'http://sn';
   const hasCreds = o.username !== '' || o.password !== '' || o.totp !== '';
-  const type: ItemType = isNote && !hasCreds ? 'secureNote' : 'login';
+  const type: ItemType = !hasCreds && (isNote || !o.url) ? 'secureNote' : 'login';
   return mkItem(vaultId, type, o.title || hostOf(o.url), {
     uris: isNote ? [] : [o.url],
     sections: type === 'login' ? [loginSection(o.username, o.password, o.totp)] : [],
@@ -311,6 +362,8 @@ function loginFromCols(
     tags: o.tags,
   });
 }
+
+const splitTags = (s: string): string[] => s.split(/[,;]/).map((t) => t.trim()).filter(Boolean);
 
 export function importLastPassCsv(text: string, defaultVaultId = 'default'): VaultItem[] {
   const t = toTable(text);
@@ -349,7 +402,7 @@ export function importAppleCsv(text: string, defaultVaultId = 'default'): VaultI
     const otp = g(r, 'otpauth').trim();
     return loginFromCols(defaultVaultId, {
       title: g(r, 'title'), url: g(r, 'url'), username: g(r, 'username'), password: g(r, 'password'),
-      notes: g(r, 'notes'), totp: isOtpAuth(otp) ? otp : '',
+      notes: g(r, 'notes'), totp: isOtpAuth(otp) ? otp : '', tags: splitTags(g(r, 'tags')), // 1Password's CSV: same columns + Tags
     });
   });
 }
@@ -384,9 +437,16 @@ export interface GenericMapping {
   url?: string | number;
   notes?: string | number;
   totp?: string | number;
+  tags?: string | number;
 }
 
-/** First row is treated as a header (column names are matched case-insensitively). */
+/** Bookkeeping columns with nothing a person would miss. */
+const CSV_NOISE = new Set(['', 'type', 'favorite', 'fav', 'reprompt', 'icon', 'guid', 'created', 'modified', 'last modified', 'createtime', 'modifytime', 'matchurl']);
+
+/**
+ * First row is treated as a header (column names are matched case-insensitively).
+ * Columns outside the mapping land in the notes as "column: value", so nothing is dropped.
+ */
 export function importGenericCsv(text: string, mapping: GenericMapping, defaultVaultId = 'default'): VaultItem[] {
   const t = toTable(text);
   const resolve = (m: string | number | undefined): number => {
@@ -396,11 +456,14 @@ export function importGenericCsv(text: string, mapping: GenericMapping, defaultV
   };
   const ix = {
     title: resolve(mapping.title), username: resolve(mapping.username), password: resolve(mapping.password),
-    url: resolve(mapping.url), notes: resolve(mapping.notes), totp: resolve(mapping.totp),
+    url: resolve(mapping.url), notes: resolve(mapping.notes), totp: resolve(mapping.totp), tags: resolve(mapping.tags),
   };
+  const mapped = new Set(Object.values(ix));
+  const rest = t.header.map((h, i) => [h, i] as const).filter(([h, i]) => !mapped.has(i) && !CSV_NOISE.has(h));
   const at = (r: string[], i: number): string => (i < 0 ? '' : (r[i] ?? ''));
   return t.rows.map((r) => loginFromCols(defaultVaultId, {
     title: at(r, ix.title), url: at(r, ix.url), username: at(r, ix.username),
-    password: at(r, ix.password), notes: at(r, ix.notes), totp: at(r, ix.totp),
+    password: at(r, ix.password), totp: at(r, ix.totp), tags: splitTags(at(r, ix.tags)),
+    notes: [at(r, ix.notes), ...rest.filter(([, i]) => at(r, i).trim()).map(([h, i]) => `${h}: ${at(r, i)}`)].filter(Boolean).join('\n'),
   }));
 }

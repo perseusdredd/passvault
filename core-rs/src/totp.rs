@@ -46,8 +46,6 @@ fn normalize_secret(s: &str) -> Result<String, String> {
     Ok(clean)
 }
 
-fn is_steam(s: &str) -> bool { s.to_lowercase().contains("steam") }
-
 fn dec(s: &str) -> String { percent_decode_str(&s.replace('+', " ")).decode_utf8_lossy().into_owned() }
 
 pub fn parse(uri: &str) -> Result<Params, String> {
@@ -55,6 +53,9 @@ pub fn parse(uri: &str) -> Result<Params, String> {
     let defaults = |secret: &str| -> Result<Params, String> {
         Ok(Params { hotp: false, secret: normalize_secret(secret)?, alg: Alg::Sha1, digits: 6, period: 30, counter: 0, steam: false })
     };
+    if t.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("steam://")) {
+        return Ok(Params { digits: 5, steam: true, ..defaults(&t[8..])? });
+    }
     if !t.to_lowercase().starts_with("otpauth://") { return defaults(t); }
     let rest = &t["otpauth://".len()..];
     let (head, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -84,13 +85,14 @@ pub fn parse(uri: &str) -> Result<Params, String> {
         "SHA512" => Alg::Sha512,
         _ => return Err("Unsupported algorithm".into()),
     };
-    let steam = issuer.as_deref().is_some_and(is_steam)
-        || is_steam(&label)
-        || q("encoder").is_some_and(|e| e.eq_ignore_ascii_case("steam"));
-    let digits: u32 = match q("digits") {
-        Some(d) => d.parse().map_err(|_| "Unsupported digits")?,
-        None => if steam { 5 } else { 6 },
+    let digits_raw: Option<u32> = match q("digits") {
+        Some(d) => Some(d.parse().map_err(|_| "Unsupported digits")?),
+        None => None,
     };
+    // Only Steam itself, and never when 6-8 digits are asked for (see parseOtpauth in index.ts).
+    let steam = q("encoder").is_some_and(|e| e.eq_ignore_ascii_case("steam"))
+        || (issuer.as_deref().unwrap_or(&label).trim().eq_ignore_ascii_case("steam") && ![6, 7, 8].contains(&digits_raw.unwrap_or(5)));
+    let digits = digits_raw.unwrap_or(if steam { 5 } else { 6 });
     if !steam && ![6, 7, 8].contains(&digits) { return Err("Unsupported digits".into()); }
     let period: u64 = match q("period") {
         Some(p) => p.parse().ok().filter(|&p| p > 0).ok_or("Invalid period")?,
@@ -168,5 +170,8 @@ mod tests {
     fn steam_is_five_chars() {
         let (c, _) = now(&format!("otpauth://totp/Steam:me?secret={S1}&issuer=Steam"), 59_000).unwrap();
         assert_eq!(c.len(), 5);
+        assert_eq!(now(&format!("steam://{S1}"), 59_000).unwrap().0, c);
+        let other = now(&format!("otpauth://totp/SteamGrid:steamfan?secret={S1}&issuer=SteamGrid"), 59_000).unwrap().0;
+        assert_eq!(other, now(S1, 59_000).unwrap().0);
     }
 }

@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { call } from '../api';
 import { CopyButton } from './CopyButton';
@@ -13,6 +14,7 @@ export function TotpBadge({ itemId, onLocked }: { itemId: string; onLocked?: () 
   const [code, setCode] = useState<string | null>(null);
   const [left, setLeft] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [hotp, setHotp] = useState(false);
   const deadline = useRef(0);
   const fetching = useRef(false);
 
@@ -29,6 +31,7 @@ export function TotpBadge({ itemId, onLocked }: { itemId: string; onLocked?: () 
       if (r.data.code === null) { setCode(null); setError(tr('totp.none')); return; }
       setError(null);
       setCode(r.data.code);
+      if (r.data.hotp) { setHotp(true); return; } // counter-based: nothing expires, so no countdown
       deadline.current = Date.now() + r.data.secondsLeft * 1000;
       setLeft(r.data.secondsLeft);
     };
@@ -47,6 +50,22 @@ export function TotpBadge({ itemId, onLocked }: { itemId: string; onLocked?: () 
 
   if (error) return <span className="totp-error" role="status">{error}</span>;
   if (code === null) return <span className="totp-code mono" aria-busy="true">&middot;&middot;&middot; &middot;&middot;&middot;</span>;
+
+  const next = async () => {
+    const r = await call('totp.next', { id: itemId });
+    if (!r.ok) { setError(r.error); onLocked?.(); return; }
+    if (r.data.code !== null) setCode(r.data.code);
+  };
+
+  if (hotp) {
+    return (
+      <div className="totp">
+        <span className="totp-code mono" role="status" aria-label={tr('totp.codeLabel', { code: code.split('').join(' ') })}>{formatTotp(code)}</span>
+        <button type="button" className="icon-btn" aria-label={tr('totp.next')} title={tr('totp.next')} onClick={() => { void next(); }}><RefreshCw size={16} aria-hidden="true" /></button>
+        <CopyButton label={tr('totp.copyLabel')} getValue={code} />
+      </div>
+    );
+  }
 
   const frac = totpFraction(left);
   return (

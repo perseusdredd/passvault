@@ -15,7 +15,7 @@ function csvNotes(item: VaultItem, used: ReadonlyArray<F | undefined>): string {
   const extra = item.type === 'login' || item.type === 'password' ? [] : [`Type: ${item.type}`];
   for (const s of item.sections) {
     for (const f of s.fields) {
-      if (used.includes(f) || !f.value.trim()) continue;
+      if (used.includes(f) || !f.value.trim() || f.value === item.totp) continue; // importers keep the TOTP as a field too
       extra.push(`${s.title ? `${s.title} / ` : ''}${f.label || 'Field'}: ${f.value}`);
     }
   }

@@ -93,11 +93,7 @@ export function createApi() {
     notes: it.notes ?? '', totp: it.totp ?? '', tags: it.tags.join(', '),
   });
 
-  const unlockError = (e: string | undefined): string => {
-    const wait = /^throttled:(\d+)$/.exec(e ?? '')?.[1];
-    if (wait) return tr('ios.wait', { n: wait });
-    return !e || e === 'Incorrect master password' ? tr('unlock.wrong') : e;
-  };
+  const unlockError = (e: string | undefined): string => L.unlockErrorText(e, tr);
 
   const watchtower = async () => {
     if (!report) throw new Error('vault is locked');
@@ -131,7 +127,7 @@ export function createApi() {
     pendingImport = p.items;
     lockedImport = null;
     const v = previewItems(p.format, p.items);
-    return { needPassword: false, format: v.format, count: v.count, titles: v.titles, types: typeCountsText(locale, v.byType) };
+    return { needPassword: false, format: v.format, count: v.count, titles: v.titles, types: [typeCountsText(locale, v.byType), p.leftOut?.length ? `${tr('leftOut')}: ${p.leftOut.join(', ')}` : ''].filter(Boolean).join(' · ') };
   };
 
   const settingsView = async () => {
@@ -333,7 +329,7 @@ export function createApi() {
       if (isMigrationUri(text.trim())) throw new Error(tr('edit.totpQrMany'));
       const uri = text.trim();
       try {
-        if (!/^otpauth:/i.test(uri)) throw new Error('not a 2FA link'); // parseOtpauth also takes a bare secret
+        if (!/^(otpauth|steam):/i.test(uri)) throw new Error('not a 2FA link'); // parseOtpauth also takes a bare secret
         parseOtpauth(uri);
       } catch { throw new Error(tr('edit.totpQrBad')); }
       return { totp: uri };

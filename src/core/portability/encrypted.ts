@@ -89,6 +89,6 @@ export function importNative(json: unknown): VaultItem[] {
   return items.filter((i): i is VaultItem => {
     const r = i as Partial<VaultItem> | null;
     return !!r && typeof r.type === 'string' && typeof r.title === 'string'
-      && Array.isArray(r.sections) && Array.isArray(r.uris);
+      && Array.isArray(r.sections) && r.sections.every((s) => Array.isArray(s?.fields)) && Array.isArray(r.uris);
   }).map((i) => ({ ...i, tags: Array.isArray(i.tags) ? i.tags : [] }));
 }

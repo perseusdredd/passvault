@@ -122,6 +122,7 @@ export const strings = d({
   'common.ok': { tr: 'Tamam', en: 'OK' },
   'unlock.failedSince': { tr: 'Dikkat: son açılıştan beri {n} kez yanlış ana parola denendi.', en: 'Note: a wrong master password was tried {n} time(s) since the last unlock.' },
   'unlock.enter': { tr: 'Ana parolanızı girin.', en: 'Enter your master password.' },
+  'unlock.wait': { tr: 'Çok fazla yanlış deneme. {n} sn sonra tekrar dene.', en: 'Too many wrong attempts. Try again in {n} s.' },
   'unlock.wrong': { tr: 'Ana parola yanlış.', en: 'Incorrect master password.' },
   'unlock.button': { tr: 'Kilidi aç', en: 'Unlock' },
   'qu.enable': { tr: 'Biyometrik kilit açmayı etkinleştir', en: 'Enable biometric unlock' },
@@ -218,6 +219,7 @@ export const strings = d({
   'totp.none': { tr: 'Tek kullanımlık parola yok.', en: 'No one-time password available.' },
   'totp.codeLabel': { tr: 'Tek kullanımlık kod {code}', en: 'One-time code {code}' },
   'totp.secondsLeft': { tr: '{n} saniye kaldı', en: '{n} seconds left' },
+  'totp.next': { tr: 'Sonraki kod', en: 'Next code' },
   'totp.copyLabel': { tr: 'tek kullanımlık kod', en: 'one-time code' },
 
   // editor

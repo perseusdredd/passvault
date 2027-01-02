@@ -27,20 +27,11 @@ export async function call<M extends RpcMethod>(method: M, payload: RpcReq<M>): 
   }
 }
 
-/** Best-effort clipboard write; clears it after `clearAfterMs` if unchanged. */
-export async function copyText(text: string, clearAfterMs = 30_000): Promise<boolean> {
+/** Best-effort clipboard write. The background clears it after `clearSeconds`, by default settings.clipboardClearSeconds (0 = never). */
+export async function copyText(text: string, clearSeconds?: number): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
-    // Reliable clear: the background worker owns a timer (offscreen doc) that
-    // survives the popup closing, and honors settings.clipboardClearSeconds (M7).
-    void rpc('clipboard.copied', {}).catch(() => { /* background may be unavailable */ });
-    if (clearAfterMs > 0) {
-      window.setTimeout(() => {
-        navigator.clipboard.readText().then((cur) => {
-          if (cur === text) void navigator.clipboard.writeText('');
-        }).catch(() => { /* clipboard read not permitted; leave as is */ });
-      }, clearAfterMs);
-    }
+    void rpc('clipboard.copied', clearSeconds === undefined ? {} : { seconds: clearSeconds }).catch(() => { /* background may be unavailable */ });
     return true;
   } catch {
     return false;

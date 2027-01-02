@@ -1,4 +1,4 @@
-import { FAILED_UNLOCKS_KEY } from '../logic';
+import { FAILED_UNLOCKS_KEY, unlockErrorText } from '../logic';
 import { useCapsLock } from '@/lib/capslock';
 import logo from '@/assets/logo.png';
 import { useEffect, useState } from 'react';
@@ -52,7 +52,7 @@ export function Unlock({ onUnlocked }: { onUnlocked: () => void }) {
     const r = await call('vault.unlock', { masterPassword: pw });
     setBusy(false);
     if (!r.ok) { setError(r.error); return; }
-    if (!r.data.ok) { setError(r.data.error ?? tr('unlock.wrong')); return; }
+    if (!r.data.ok) { setError(unlockErrorText(r.data.error, tr)); return; }
     setPw('');
     noteFailed(r.data.failed);
     onUnlocked();

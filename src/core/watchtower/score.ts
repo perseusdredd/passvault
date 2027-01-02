@@ -12,7 +12,8 @@ export interface ScoreInput {
 
 /** Health score: each category subtracts a weight proportional to the share of affected items. */
 export function computeScore(r: ScoreInput, loginCount: number, totalCount: number): number {
-  const frac = (n: number, d: number) => (d <= 0 ? 0 : Math.min(1, n / d));
+  // no logins at all but weak 'password' items: all of them count
+  const frac = (n: number, d: number) => (n <= 0 ? 0 : d <= 0 ? 1 : Math.min(1, n / d));
   const reusedCount = r.reused.reduce((a, g) => a + g.itemIds.length, 0);
   const penalty =
     30 * frac(r.breached.length, loginCount) +

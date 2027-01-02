@@ -3,6 +3,7 @@
  *   accountKey (password + secret key) -> vaultKey (per vault) -> itemKey (per item).
  * Decrypted state (keys + item index) lives only between unlock() and lock().
  */
+import { foldSearch } from '@core/models/tag';
 import { cryptoEngine } from '@core/crypto/engine';
 import type { B64, KdfParams, RawKey, Sealed } from '@core/crypto/types';
 import type { ItemMeta, Uri, Vault, VaultItem } from '@core/models/item';
@@ -90,12 +91,12 @@ function toMeta(i: ItemMeta): ItemMeta {
 
 /** Whether an item carries a one-time password (its TOTP slot or an OTP field). */
 export function itemHasOtp(it: Pick<VaultItem, 'totp' | 'sections'>): boolean {
-  return !!it.totp?.trim() || it.sections.some((s) => s.fields.some((f) => f.kind === 'otp' && f.value.trim() !== ''));
+  return itemOtp(it) !== undefined;
 }
 
-/** Search form of a string: no accents, Turkish dotted/dotless i folded, lower case ("İstanbul", "IŞIK" -> "istanbul", "isik"). */
-export function foldSearch(s: string): string {
-  return s.normalize('NFKD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/I/g, 'i').toLowerCase();
+/** The item's 2FA secret: `totp`, else its first filled one-time-password field. */
+export function itemOtp(it: Pick<VaultItem, 'totp' | 'sections'>): string | undefined {
+  return it.totp?.trim() ? it.totp : it.sections.flatMap((s) => s.fields).find((f) => f.kind === 'otp' && f.value.trim() !== '')?.value;
 }
 
 const USERNAME_LABELS = new Set(['username', 'user name', 'login', 'email', 'e-mail', 'e-posta', 'kullanıcı adı']);

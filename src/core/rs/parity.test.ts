@@ -12,6 +12,11 @@ describe('rust core TOTP parity', () => {
     `otpauth://totp/x?secret=${S}&algorithm=SHA512`,
     `otpauth://hotp/x?secret=${S}&counter=7`,
     `otpauth://totp/Steam:me?secret=${S}&issuer=Steam`,
+    `otpauth://totp/Steam?secret=${S}`,
+    `otpauth://totp/Steam:me?secret=${S}&issuer=Steam&digits=6`,
+    `otpauth://totp/SteamGrid:steamfan?secret=${S}&issuer=SteamGrid`,
+    `otpauth://totp/x?secret=${S}&encoder=steam`,
+    `steam://${S}`,
     `otpauth://totp/a%20b?secret=${S.toLowerCase()}`,
   ];
   for (const u of uris) {

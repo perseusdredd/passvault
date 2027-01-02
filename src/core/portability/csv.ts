@@ -1,6 +1,21 @@
 /** Dependency-free RFC 4180 CSV parser/serializer. */
 
+/** ',' unless the header row (outside quotes) holds more ';' or tabs: Excel with a Turkish/German locale writes ';'. */
+export function separatorOf(text: string): ',' | ';' | '\t' {
+  const n = { ',': 0, ';': 0, '\t': 0 };
+  let inQuotes = false;
+  for (const c of text) {
+    if (c === '"') inQuotes = !inQuotes;
+    else if (inQuotes) continue;
+    else if (c === '\n' || c === '\r') break;
+    else if (c === ',' || c === ';' || c === '\t') n[c]++;
+  }
+  if (n[';'] > n[','] && n[';'] >= n['\t']) return ';';
+  return n['\t'] > n[','] ? '\t' : ',';
+}
+
 export function parse(text: string): string[][] {
+  const sep = separatorOf(text);
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -19,7 +34,7 @@ export function parse(text: string): string[][] {
       continue;
     }
     if (c === '"') { inQuotes = true; pending = true; }
-    else if (c === ',') { row.push(field); field = ''; pending = true; }
+    else if (c === sep) { row.push(field); field = ''; pending = true; }
     else if (c === '\r' || c === '\n') {
       if (c === '\r' && text[i + 1] === '\n') i++;
       row.push(field); field = '';

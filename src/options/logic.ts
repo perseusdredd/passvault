@@ -195,26 +195,29 @@ export function formatLastSync(locale: Locale, ts: number | undefined): string {
 // -------------------------------------------------------------- import/export
 
 export type ImportParse =
-  | { ok: true; format: ImportFormat; items: VaultItem[] }
-  | { ok: false; error: 'pux1Zip' | 'badJson' | 'emptyImport' | 'needPassword' | 'badPassword' | 'qrNone' | 'qrNotOtp' };
+  /** leftOut: "item: file" names the file holds but the import cannot take */
+  | { ok: true; format: ImportFormat; items: VaultItem[]; leftOut?: string[] }
+  | { ok: false; error: 'pux1Zip' | 'bwEncrypted' | 'csvColumns' | 'badJson' | 'emptyImport' | 'needPassword' | 'badPassword' | 'qrNone' | 'qrNotOtp' };
 
 /** Guess a generic CSV mapping from header names (first matching header wins). */
 export function guessGenericMapping(headerRow: string[]): GenericMapping {
   const h = headerRow.map((x) => x.trim().toLowerCase());
   const find = (...names: string[]): string | undefined => names.find((n) => h.includes(n));
   const m: GenericMapping = {};
-  const title = find('title', 'name');
-  const username = find('username', 'user', 'login', 'email');
-  const password = find('password', 'pass');
-  const url = find('url', 'uri', 'website', 'login_uri');
-  const notes = find('notes', 'note', 'extra');
-  const totp = find('totp', 'otp', 'login_totp');
+  const title = find('title', 'name', 'account', 'başlık', 'ad');
+  const username = find('username', 'login_username', 'user name', 'login name', 'user', 'login', 'kullanıcı adı', 'email', 'e-posta');
+  const password = find('password', 'login_password', 'pass', 'pwd', 'parola', 'şifre');
+  const url = find('url', 'login_uri', 'uri', 'website', 'web site', 'adres', 'site');
+  const notes = find('notes', 'note', 'comments', 'extra', 'notlar', 'not');
+  const totp = find('totp', 'login_totp', 'otpauth', 'otpurl', 'otpsecret', 'otp');
+  const tags = find('tags', 'folder', 'group', 'grouping', 'category');
   if (title) m.title = title;
   if (username) m.username = username;
   if (password) m.password = password;
   if (url) m.url = url;
   if (notes) m.notes = notes;
   if (totp) m.totp = totp;
+  if (tags) m.tags = tags;
   return m;
 }
 
@@ -238,8 +241,9 @@ export async function parseImportFile(file: ImportFile, decodeQr: (f: ImportFile
     const files = await readZip(buf);
     const data = files.get('export.data');
     if (!data) return { ok: false, error: 'pux1Zip' };
-    const items = import1Pux(JSON.parse(new TextDecoder().decode(data)) as unknown, 'default', files);
-    return items.length ? { ok: true, format: '1pux', items } : { ok: false, error: 'emptyImport' };
+    const leftOut: string[] = [];
+    const items = import1Pux(JSON.parse(new TextDecoder().decode(data)) as unknown, 'default', files, leftOut);
+    return items.length ? { ok: true, format: '1pux', items, leftOut } : { ok: false, error: 'emptyImport' };
   } catch {
     return { ok: false, error: 'pux1Zip' };
   }
@@ -251,12 +255,15 @@ export function parseImport(text: string, fileName: string): ImportParse {
   const clean = text.replace(/^﻿/, '').trimStart();
   if (clean.startsWith('PK')) return { ok: false, error: 'pux1Zip' };
   if (isEncryptedExport(clean)) return { ok: false, error: 'needPassword' };
-  const format = detectFormat(clean) as ImportFormat;
+  // Bitwarden's "encrypted JSON": its values are ciphertext only Bitwarden can open
+  if (clean.startsWith('{') && /"encrypted"\s*:\s*true/.test(clean.slice(0, 300))) return { ok: false, error: 'bwEncrypted' };
+  const format = detectFormat(clean);
+  const leftOut: string[] = [];
   let items: VaultItem[] = [];
   try {
-    if (format === '1pux' || format === 'bitwarden') {
+    if (format === '1pux' || format === 'bitwarden' || format === 'passvault') {
       const json: unknown = JSON.parse(clean);
-      items = format === '1pux' ? import1Pux(json) : importBitwarden(json);
+      items = format === '1pux' ? import1Pux(json) : format === 'passvault' ? importNative(json) : importBitwarden(json, 'default', leftOut);
     } else if (format === 'lastpass') items = importLastPassCsv(clean);
     else if (format === 'chrome') items = importChromeCsv(clean);
     else if (format === 'keepass') items = importKeePassCsv(clean);
@@ -265,13 +272,19 @@ export function parseImport(text: string, fileName: string): ImportParse {
     else if (clean.startsWith('{') || clean.startsWith('[')) {
       JSON.parse(clean);
       return { ok: false, error: 'emptyImport' };
-    } else items = importGenericCsv(clean, guessGenericMapping(parseCsv(clean)[0] ?? []));
+    } else {
+      const header = parseCsv(clean)[0];
+      if (!header) return { ok: false, error: 'emptyImport' };
+      const map = guessGenericMapping(header);
+      if (map.password === undefined && map.totp === undefined) return { ok: false, error: 'csvColumns' };
+      items = importGenericCsv(clean, map);
+    }
   } catch (e) {
     if (e instanceof SyntaxError) return { ok: false, error: 'badJson' };
     return { ok: false, error: 'emptyImport' };
   }
   if (items.length === 0) return { ok: false, error: 'emptyImport' };
-  return { ok: true, format, items };
+  return { ok: true, format, items, leftOut };
 }
 
 /** Decrypt a password-protected PassVault export and read its items. Never throws. */
@@ -345,7 +358,7 @@ export function passwordStrength(pw: string): PwStrength {
 }
 
 export type ChangePwResult = { ok: boolean; error?: string };
-export type ChangePwOutcome = 'success' | 'pwWrong' | 'pwLocked' | 'pwFail';
+export type ChangePwOutcome = 'success' | 'pwWrong' | 'pwWait' | 'pwLocked' | 'pwFail';
 
 /** Map the rpc result (or a thrown error message) to an outcome. */
 export function classifyChangePw(r: ChangePwResult | { thrown: string }): ChangePwOutcome {
@@ -357,6 +370,7 @@ export function classifyChangePw(r: ChangePwResult | { thrown: string }): Change
 function classifyChangePwError(error: string | undefined): ChangePwOutcome {
   const m = (error ?? '').toLowerCase();
   if (m.includes('wrong-password') || m.includes('wrong password')) return 'pwWrong';
+  if (m.startsWith('throttled')) return 'pwWait';
   if (m.includes('unlock') || m.includes('locked')) return 'pwLocked';
   return 'pwFail';
 }

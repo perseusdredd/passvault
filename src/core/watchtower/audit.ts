@@ -189,7 +189,7 @@ export function findExpiring(items: VaultItem[], opts: AuditOptions = {}): Watch
         if (f.kind !== 'date' && f.kind !== 'monthYear') continue;
         const isExpiry =
           /expir|valid\s*(until|thru|through)/i.test(f.label) ||
-          (EXPIRY_TYPES.has(it.type) && !/birth|issue|dob/i.test(f.label));
+          (EXPIRY_TYPES.has(it.type) && !/birth|issue|dob|valid\s*from|start|purchase|order|member\s*since/i.test(f.label));
         if (!isExpiry) continue;
         const t = parseExpiry(f.value);
         if (t === undefined || t - now > windowMs) continue;
