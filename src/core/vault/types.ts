@@ -73,7 +73,10 @@ export interface VaultStore {
 
   listItems(filter?: ItemFilter): Promise<ItemMeta[]>;
   getItem(id: string): Promise<VaultItem | null>;
+  /** saves everything but the files, which stay as stored */
   saveItem(item: VaultItem): Promise<{ id: string }>;
+  /** change an item from its current state, atomically; false when it does not exist or fn returned null */
+  updateItem(id: string, fn: (cur: VaultItem) => VaultItem | null): Promise<boolean>;
   deleteItem(id: string, hard?: boolean): Promise<void>;
   /** prior versions of an item (oldest first); index is passed to restoreVersion */
   listHistory(id: string): Promise<Array<{ at: number; index: number }>>;
@@ -117,6 +120,6 @@ export interface VaultStore {
 
   /** export the full encrypted blob (for sync upload) */
   exportBlob(): Promise<AccountBlob | null>;
-  /** merge a remote blob (sync download) — conflict policy is last-writer-wins per item for now */
+  /** merge a remote blob (sync download) — an item changed on both sides is merged, both versions stay in its history */
   importBlob(remote: AccountBlob): Promise<void>;
 }

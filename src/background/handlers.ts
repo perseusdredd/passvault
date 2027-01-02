@@ -266,12 +266,8 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
   const retag = async (next: (tags: string[]) => string[] | null): Promise<number> => {
     let changed = 0;
     for (const m of await store.listItems({ includeTrashed: true })) {
-      const tags = next(m.tags);
-      if (!tags) continue;
-      const it = await store.getItem(m.id);
-      if (!it) continue;
-      await store.saveItem({ ...it, tags });
-      changed++;
+      if (!next(m.tags)) continue;
+      if (await store.updateItem(m.id, (it) => { const t = next(it.tags); return t && { ...it, tags: t }; })) changed++;
     }
     if (changed) sync.schedule();
     return changed;
@@ -329,13 +325,19 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
 
     'items.save': async ({ item }) => {
       // M8: never accept caller-supplied history (store keeps its own snapshots).
-      // Attachments are managed only via attach.*; keep the stored ones.
+      // Attachments are managed only via attach.*; the store keeps the stored ones.
       const { history: _history, attachments: _att, ...clean } = item;
-      const prior = item.id ? await store.getItem(item.id) : null;
-      const toSave: VaultItem = prior?.attachments ? { ...clean, attachments: prior.attachments } : clean;
-      const { id } = await store.saveItem(toSave);
+      const { id } = await store.saveItem(clean);
       sync.schedule();
       return { ok: true, id };
+    },
+
+    // only the flag travels: a whole item from the screen could be older than what a sync just merged
+    'items.flag': async ({ id, favorite, archived }) => {
+      const flags = { ...(typeof favorite === 'boolean' ? { favorite } : {}), ...(typeof archived === 'boolean' ? { archived } : {}) };
+      const ok = await store.updateItem(id, (it) => ({ ...it, ...flags }));
+      if (ok) sync.schedule();
+      return { ok };
     },
 
     'vault.changePassword': ({ oldPassword, newPassword }) =>
@@ -721,9 +723,11 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       const r = await resolveCred(p);
       if (r.action === 'none') return { saved: 'none' as const };
       if (r.action === 'update' && r.item) {
-        const f = fieldOf(r.item, 'password');
-        if (f) f.value = p.password;
-        await store.saveItem(r.item);
+        await store.updateItem(r.item.id, (it) => {
+          const f = fieldOf(it, 'password');
+          if (f) f.value = p.password;
+          return it;
+        });
         sync.schedule();
         return { saved: 'updated' as const };
       }
@@ -774,17 +778,18 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
 
     // the counter is saved before the code is shown: a server never accepts the same one twice
     'totp.next': async ({ id }) => {
-      const item = await store.getItem(id);
-      const secret = item && itemOtp(item);
-      if (!item || !secret || !isHotp(secret)) return { code: null };
-      const p = parseOtpauth(secret);
-      const u = new URL(secret.trim());
-      u.searchParams.set('counter', String(p.counter + 1));
-      const next = u.toString();
-      const code = totpNow(next).code;
-      const sections = item.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.value === secret ? { ...f, value: next } : f)) }));
-      await store.saveItem({ ...item, sections, ...(item.totp === secret ? { totp: next } : {}) });
-      sync.schedule();
+      let code: string | null = null;
+      await store.updateItem(id, (item) => {
+        const secret = itemOtp(item);
+        if (!secret || !isHotp(secret)) return null;
+        const u = new URL(secret.trim());
+        u.searchParams.set('counter', String(parseOtpauth(secret).counter + 1));
+        const next = u.toString();
+        code = totpNow(next).code;
+        const sections = item.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.value === secret ? { ...f, value: next } : f)) }));
+        return { ...item, sections, ...(item.totp === secret ? { totp: next } : {}) };
+      });
+      if (code !== null) sync.schedule();
       return { code };
     },
 
@@ -868,11 +873,9 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
     }),
 
     'trash.restore': async ({ id }) => {
-      const item = await store.getItem(id);
-      if (!item?.trashed) return { ok: false };
-      await store.saveItem({ ...item, trashed: false });
-      sync.schedule();
-      return { ok: true };
+      const ok = await store.updateItem(id, (item) => (item.trashed ? { ...item, trashed: false } : null));
+      if (ok) sync.schedule();
+      return { ok };
     },
 
     // hard delete (tombstone, syncs): refuses anything not already in trash
@@ -1107,8 +1110,8 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       }
       items.sort((a, b) => b.updatedAt - a.updatedAt);
       const [keep, ...rest] = items as [VaultItem, ...VaultItem[]];
-      const { history: _h, ...merged } = mergeItems(keep, rest, Date.now());
-      const { id } = await store.saveItem(merged);
+      const { id } = keep;
+      await store.updateItem(id, (cur) => mergeItems(cur, rest, Date.now()));
       // trash (soft delete) only after the merged item is saved, so a failure never loses data
       for (const r of rest) await store.deleteItem(r.id, false);
       sync.schedule();

@@ -36,6 +36,7 @@ export interface RpcMap {
   'credentials.commit':  { req: { accept: boolean };                  res: { saved: 'created' | 'updated' | 'none' } };
   /** hotp: counter-based code: no countdown, `totp.next` moves to the following one */
   'totp.now':           { req: { id: string };                   res: { code: string; secondsLeft: number; hotp?: true } | { code: null } };
+  'items.flag':         { req: { id: string; favorite?: boolean; archived?: boolean }; res: { ok: boolean } };
   'totp.next':          { req: { id: string };                   res: { code: string } | { code: null } };
   'generator.password': { req: GeneratorOptions;                 res: { password: string } };
   'vaults.list':        { req: {};                               res: { vaults: Vault[] } };

@@ -66,6 +66,8 @@ export interface VaultItem extends ItemMeta {
   attachments?: Array<{ id: string; name: string; mime: string; size: number; dataB64: string }>;
   /** previous versions for item history */
   history?: Array<{ at: number; snapshot: Sealed }>;
+  /** save times of all earlier versions (kept when the history is cleared): tells a sync whether two copies were changed apart */
+  lineage?: number[];
 }
 
 export interface PasskeyRecord {

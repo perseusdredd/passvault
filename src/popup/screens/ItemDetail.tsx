@@ -105,14 +105,10 @@ export function ItemDetail({ id, onBack, onEdit, onHistory, onChanged, onLocked,
 
   const toggle = async (flag: 'favorite' | 'archived') => {
     if (!item) return;
-    // from the vault, not from this screen: a sync or another window may have changed the item since it was opened
-    const cur = await call('items.get', { id });
-    if (!cur.ok) return fail(cur.error);
-    if (!cur.data.item) return fail(tr('detail.gone'));
-    const next = { ...cur.data.item, [flag]: !item[flag], updatedAt: Date.now() };
-    const r = await call('items.save', { item: next });
+    const r = await call('items.flag', { id, [flag]: !item[flag] });
     if (!r.ok) return fail(r.error);
-    setItem(next);
+    if (!r.data.ok) return fail(tr('detail.gone'));
+    setItem({ ...item, [flag]: !item[flag], updatedAt: Date.now() });
     onChanged();
   };
 

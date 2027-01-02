@@ -345,20 +345,111 @@ describe('sync integrity', () => {
     expect(await b.getItem(id)).toBeNull();
   });
 
-  it('merges by ver before updatedAt', async () => {
+  const pw = (i: VaultItem | null) => i?.sections[0]?.fields.find((f) => f.id === 'pw')?.value;
+  const withPw = (i: VaultItem, value: string): VaultItem => ({ ...i, sections: i.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.id === 'pw' ? { ...f, value } : f)) })) });
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  it('two devices changed one item apart: both changes survive, whoever saved more often or last', async () => {
+    for (const passwordFirst of [true, false]) {
+      const { a, b, id } = await pair();
+      const stars = async () => { for (let n = 0; n < 3; n++) { await tick(); await a.updateItem(id, (i) => ({ ...i, favorite: !i.favorite })); } };
+      const change = async () => {
+        await tick();
+        await b.updateItem(id, (i) => withPw(i, 'NEW'));
+        await b.addAttachment(id, { name: 'f.txt', mime: 'text/plain', dataB64: 'AAAA' });
+      };
+      if (passwordFirst) { await change(); await stars(); } else { await stars(); await change(); }
+      await a.importBlob(await exportOrFail(b));
+      await b.importBlob(await exportOrFail(a));
+      for (const s of [a, b]) {
+        const it = await s.getItem(id);
+        expect([pw(it), it?.favorite, it?.attachments?.length]).toEqual(['NEW', true, 1]);
+        expect(s.integrityWarnings()).toEqual([]);
+      }
+      expect((await exportOrFail(a)).items).toHaveLength(1);
+      // settled: another round changes nothing
+      const before = (await a.getItem(id))!.updatedAt;
+      await a.importBlob(await exportOrFail(b));
+      expect((await a.getItem(id))!.updatedAt).toBe(before);
+    }
+  });
+
+  it('both changed the same field: the newer one wins, the other stays in the history', async () => {
     const { a, b, id } = await pair();
-    const bi = (await b.getItem(id)) as VaultItem;
-    await b.saveItem({ ...bi, title: 'b-edit-1' });
-    const bi2 = (await b.getItem(id)) as VaultItem;
-    await b.saveItem({ ...bi2, title: 'b-edit-2' }); // ver 3
-    await new Promise((r) => setTimeout(r, 5));
-    const ai = (await a.getItem(id)) as VaultItem;
-    await a.saveItem({ ...ai, title: 'a-edit' }); // ver 2, newer wall clock
-    await a.importBlob(await exportOrFail(b));
-    expect((await a.getItem(id))?.title).toBe('b-edit-2');
-    // and the lower-ver side does not win on b
+    await a.updateItem(id, (i) => withPw(i, 'from-a'));
+    await a.updateItem(id, (i) => ({ ...i, notes: 'a' }));
+    await tick();
+    await b.updateItem(id, (i) => withPw(i, 'from-b'));
     await b.importBlob(await exportOrFail(a));
-    expect((await b.getItem(id))?.title).toBe('b-edit-2');
+    const merged = (await b.getItem(id))!;
+    expect([pw(merged), merged.notes]).toEqual(['from-b', 'a']);
+    const seen: unknown[] = [];
+    for (const h of await b.listHistory(id)) {
+      await b.restoreVersion(id, h.index);
+      seen.push(pw(await b.getItem(id)));
+    }
+    expect(seen).toContain('from-a');
+  });
+
+  it('a plain newer version is taken as is, and a replayed old one is ignored', async () => {
+    const { a, b, id, snap1 } = await pair();
+    await a.updateItem(id, (i) => withPw(i, 'x1'));
+    await a.updateItem(id, (i) => withPw(i, 'x2'));
+    await b.importBlob(await exportOrFail(a));
+    expect(pw(await b.getItem(id))).toBe('x2');
+    expect(await b.listHistory(id)).toHaveLength(2);
+    await b.importBlob(snap1);
+    expect(pw(await b.getItem(id))).toBe('x2');
+  });
+
+  it('a cleared history does not come back from another device, not even through a merge', async () => {
+    const { a, b, id } = await pair();
+    await a.updateItem(id, (i) => withPw(i, 'x1'));
+    await b.importBlob(await exportOrFail(a));
+    await a.clearHistory(id);
+    await b.importBlob(await exportOrFail(a));
+    expect(await b.listHistory(id)).toHaveLength(0);
+    await a.importBlob(await exportOrFail(b));
+    expect(await a.listHistory(id)).toHaveLength(0);
+    await a.clearHistory(id); // no-op when empty
+    await b.updateItem(id, (i) => ({ ...i, notes: 'b' }));
+    await tick();
+    await a.updateItem(id, (i) => ({ ...i, title: 'a' }));
+    await a.importBlob(await exportOrFail(b));
+    const it = (await a.getItem(id))!;
+    expect([it.title, it.notes]).toEqual(['a', 'b']);
+    expect(it.history!.length).toBeLessThanOrEqual(4); // versions after the clearing only, never v1
+  });
+
+  it('files survive a stale save that raced an upload', async () => {
+    const { a, id } = await pair();
+    const stale = (await a.getItem(id))!;
+    await Promise.all([a.addAttachment(id, { name: 'f', mime: '', dataB64: 'AAAA' }), a.saveItem({ ...stale, favorite: true })]);
+    const it = (await a.getItem(id))!;
+    expect([it.favorite, it.attachments?.length]).toEqual([true, 1]);
+  });
+
+  it('a failed storage write changes nothing and does not poison later saves', async () => {
+    const storage = new MemStorage();
+    const s = mk(storage);
+    await s.create('pw');
+    const save = storage.saveBlob.bind(storage);
+    storage.saveBlob = async (b) => { if (JSON.stringify(b).length > 20_000) throw new Error('quota'); return save(b); };
+    const { id } = await s.saveItem(login());
+    await expect(s.addAttachment(id, { name: 'big', mime: '', dataB64: 'A'.repeat(40_000) })).rejects.toThrow('quota');
+    expect(await s.listAttachments(id)).toEqual([]);
+    await s.saveItem(login({ title: 'after' }));
+    s.lock();
+    expect(await s.unlock('pw')).toBe(true);
+    expect((await s.listItems()).map((i) => i.title).sort()).toEqual(['GitHub', 'after']);
+  });
+
+  it('restoring an old version never moves the item to the trash', async () => {
+    const { a, id } = await pair();
+    await a.deleteItem(id);
+    await a.updateItem(id, (i) => ({ ...i, trashed: false }));
+    await a.restoreVersion(id, (await a.listHistory(id)).length - 1); // the version saved while it was in the trash
+    expect((await a.getItem(id))!.trashed).toBe(false);
   });
 });
 

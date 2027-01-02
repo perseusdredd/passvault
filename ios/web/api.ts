@@ -280,7 +280,7 @@ export function createApi() {
     },
     /** Favorite / archive on the stored item, so nothing else in it can change. */
     'ui.flag': async ({ id, ...flags }: { id: string; favorite?: boolean; archived?: boolean }) => {
-      await send('items.save', { item: { ...(await item(id)), ...flags, updatedAt: Date.now() } });
+      await send('items.flag', { id, ...flags });
       return {};
     },
     'ui.duplicate': async ({ id }: { id: string }) =>

@@ -25,6 +25,9 @@ type StoreBlob = AccountBlob & { tombstones?: Tombstone[] };
 /** Decrypted index entry: item meta plus uris (origin matching), monotonic ver and data hash (sealed in meta). */
 type IndexEntry = ItemMeta & { uris: Uri[]; ver: number; dataHash: string };
 
+/** Writes collected on a copy of the blob: stored first, adopted after, so a failed write leaves memory as it was. */
+interface Draft { blob: StoreBlob; idx: Map<string, IndexEntry> }
+
 export interface StoreOptions {
   /** override KDF params factory (tests use cheap PBKDF2) */
   newKdf?: () => KdfParams;
@@ -37,6 +40,7 @@ const dec = new TextDecoder();
 const UNLOCK_PLAINTEXT = enc.encode('passvault:unlock-check:v1');
 const MAX_HISTORY_DEFAULT = 50;
 /** accepted forward clock skew for remote updatedAt */
+const MAX_LINEAGE = 200;
 const MAX_SKEW_MS = 5 * 60 * 1000;
 const TOMB_PLAINTEXT = enc.encode('passvault:tombstone:v1');
 
@@ -62,6 +66,51 @@ async function sha256Hex(s: string): Promise<string> {
 export function b64DecodedLength(s: string): number {
   const t = s.replace(/=+$/, '');
   return Math.floor((t.length * 3) / 4);
+}
+
+/** Every earlier version this copy grew out of, by its save time, oldest first. */
+function lineageOf(i: VaultItem): number[] {
+  return [...new Set([...(i.lineage ?? []), ...(i.history ?? []).map((h) => h.at)])].sort((a, b) => a - b);
+}
+
+/** Two devices changed the item without seeing each other's change: neither copy grew out of the other. */
+function diverged(a: VaultItem, b: VaultItem, maxHistory: number): boolean {
+  if (a.updatedAt === b.updatedAt) return false;
+  const knows = (x: VaultItem, y: VaultItem) => {
+    const l = lineageOf(x);
+    // no record at all (history cleared by an older app version), or older than a list that was cut off: assume an ancestor
+    return l.length === 0 || l.includes(y.updatedAt) || (l.length >= maxHistory && y.updatedAt < l[0]!);
+  };
+  return !knows(a, b) && !knows(b, a);
+}
+
+const MERGE_KEYS = ['type', 'title', 'tags', 'favorite', 'archived', 'uris', 'sections', 'notes', 'totp', 'passkey', 'faviconUrl'] as const;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** `win` plus whatever only `lose` changed since `base`, their last common version. What both changed stays as in `win`. */
+function mergeCopies(win: VaultItem, lose: VaultItem, base: VaultItem | null): VaultItem {
+  const out: VaultItem = { ...win };
+  if (base) {
+    for (const k of MERGE_KEYS) {
+      if (same(win[k], base[k]) && !same(lose[k], base[k])) {
+        if (lose[k] === undefined) delete out[k];
+        else Object.assign(out, { [k]: lose[k] });
+      }
+    }
+    if (same(out.sections, win.sections)) {
+      // both may have changed different fields of the same item (one the username, one the password)
+      const fields = (i: VaultItem) => new Map(i.sections.flatMap((s) => s.fields).map((f) => [f.id, f]));
+      const [b, l] = [fields(base), fields(lose)];
+      out.sections = win.sections.map((s) => ({
+        ...s, fields: s.fields.map((f) => (l.has(f.id) && same(f, b.get(f.id)) && !same(l.get(f.id), f) ? l.get(f.id)! : f)),
+      }));
+    }
+  }
+  // history holds no files, so a removal cannot be told from an addition: keep them all
+  const ids = new Set((win.attachments ?? []).map((a) => a.id));
+  const files = [...(win.attachments ?? []), ...(lose.attachments ?? []).filter((a) => !ids.has(a.id))];
+  if (files.length) out.attachments = files;
+  return out;
 }
 
 const jsonBytes =(v: unknown): Uint8Array => enc.encode(JSON.stringify(v));
@@ -317,6 +366,21 @@ export class PassVaultStore implements VaultStore {
     const first = this.blob?.vaults[0];
     if (!first) throw new Error('no vault');
     return first.meta.id;
+  }
+
+  private draft(): Draft {
+    const blob = this.blob;
+    if (!blob) throw new Error('vault is locked');
+    const copy: StoreBlob = { ...blob, vaults: [...blob.vaults], items: [...blob.items] };
+    if (blob.tombstones) copy.tombstones = [...blob.tombstones];
+    return { blob: copy, idx: new Map() };
+  }
+
+  private async commit(d: Draft, g: number): Promise<void> {
+    this.assertGen(g); // lock() ran meanwhile: store nothing, and do not repopulate the in-memory index
+    await this.storage.saveBlob(d.blob);
+    this.blob = d.blob;
+    if (g === this.gen) for (const [id, e] of d.idx) this.index.set(id, e);
   }
 
   /** seal a JSON value and zero the plaintext bytes afterwards */
@@ -624,10 +688,11 @@ export class PassVaultStore implements VaultStore {
         cryptoEngine.zero(pkBytes);
       }
       this.assertGen(g);
-      blob.accountPublicKey = kp.publicKeyB64;
-      blob.accountPrivateKey = sealed;
-      blob.updatedAt = Date.now();
-      await this.storage.saveBlob(blob);
+      const d = this.draft();
+      d.blob.accountPublicKey = kp.publicKeyB64;
+      d.blob.accountPrivateKey = sealed;
+      d.blob.updatedAt = Date.now();
+      await this.commit(d, g);
       return { publicKeyB64: kp.publicKeyB64 };
     });
   }
@@ -670,21 +735,19 @@ export class PassVaultStore implements VaultStore {
     return this.exclusive(async () => {
       const accountKey = this.requireUnlocked();
       const g = this.gen;
-      const blob = this.blob;
-      if (!blob) throw new Error('vault is locked');
+      const d = this.draft();
       if (!key) {
-        delete blob.aliasApiKey;
+        delete d.blob.aliasApiKey;
       } else {
         const bytes = enc.encode(key);
         try {
-          blob.aliasApiKey = await cryptoEngine.seal(accountKey, bytes, ALIAS_KEY_AAD);
+          d.blob.aliasApiKey = await cryptoEngine.seal(accountKey, bytes, ALIAS_KEY_AAD);
         } finally {
           cryptoEngine.zero(bytes);
         }
-        this.assertGen(g);
       }
-      blob.updatedAt = Date.now();
-      await this.storage.saveBlob(blob);
+      d.blob.updatedAt = Date.now();
+      await this.commit(d, g);
     });
   }
 
@@ -709,18 +772,13 @@ export class PassVaultStore implements VaultStore {
     itemId: string,
     fn: (list: NonNullable<VaultItem['attachments']>) => NonNullable<VaultItem['attachments']>,
   ): Promise<void> {
-    return this.exclusive(async () => {
-      this.requireUnlocked();
-      const g = this.gen;
-      const item = await this.getItem(itemId);
-      this.assertGen(g);
-      if (!item) throw new Error('item not found');
+    return this.updateItem(itemId, (item) => {
       const attachments = fn([...(item.attachments ?? [])]);
       const next: VaultItem = { ...item };
       if (attachments.length) next.attachments = attachments;
       else delete next.attachments;
-      await this.saveItemLocked(next);
-    });
+      return next;
+    }).then((ok) => { if (!ok) throw new Error('item not found'); });
   }
 
   async addAttachment(itemId: string, a: { name: string; mime: string; dataB64: string }): Promise<string> {
@@ -842,8 +900,33 @@ export class PassVaultStore implements VaultStore {
     return this.openItem(it);
   }
 
+  /** Save a whole item. Its files stay as stored: the caller's copy may be older than an upload or a sync. */
   saveItem(item: VaultItem): Promise<{ id: string }> {
-    return this.exclusive(() => this.saveItemLocked(item));
+    return this.exclusive(async () => {
+      const g = this.gen;
+      const d = this.draft();
+      const id = await this.writeItem(d, item);
+      await this.commit(d, g);
+      return { id };
+    });
+  }
+
+  /**
+   * Change one item from its current state, with no other save or sync merge in between. `fn` returns the new
+   * item (files included), or null for no change. Resolves false when there was no such item or no change.
+   */
+  updateItem(id: string, fn: (cur: VaultItem) => VaultItem | null): Promise<boolean> {
+    return this.exclusive(async () => {
+      const g = this.gen;
+      const cur = await this.getItem(id);
+      this.assertGen(g);
+      const next = cur && fn(cur);
+      if (!next) return false;
+      const d = this.draft();
+      await this.writeItem(d, { ...next, id }, { files: true });
+      await this.commit(d, g);
+      return true;
+    });
   }
 
   /** Drop every previous version of one item (no new snapshot); returns how many were dropped. */
@@ -857,7 +940,11 @@ export class PassVaultStore implements VaultStore {
       const cur = await this.openItem(it);
       this.assertGen(g);
       const n = cur.history?.length ?? 0;
-      if (n > 0) await this.saveItemLocked({ ...cur, history: [] }, true);
+      if (n > 0) {
+        const d = this.draft();
+        await this.writeItem(d, cur, { dropHistory: true });
+        await this.commit(d, g);
+      }
       return n;
     });
   }
@@ -868,25 +955,22 @@ export class PassVaultStore implements VaultStore {
    */
   saveItems(items: VaultItem[]): Promise<string[]> {
     return this.exclusive(async () => {
+      const g = this.gen;
+      const d = this.draft();
       const ids: string[] = [];
-      for (const it of items) ids.push((await this.saveItemLocked(it, false, false)).id);
-      if (ids.length > 0) {
-        this.requireUnlocked();
-        await this.storage.saveBlob(this.blob!);
-      }
+      for (const it of items) ids.push(await this.writeItem(d, it));
+      if (ids.length > 0) await this.commit(d, g);
       return ids;
     });
   }
 
-  /** saveItem body; callers must already hold the exclusive() mutex. `persist` false: caller writes the blob. */
-  private async saveItemLocked(item: VaultItem, dropHistory = false, persist = true): Promise<{ id: string }> {
-    {
+  /** Seal an item into the draft; callers hold the exclusive() mutex and commit. `files`: take item.attachments instead of the stored ones. */
+  private async writeItem(d: Draft, item: VaultItem, opts: { dropHistory?: boolean; files?: boolean } = {}): Promise<string> {
       this.requireUnlocked();
+      const { blob } = d;
       const g = this.gen;
-      const blob = this.blob;
-      if (!blob) throw new Error('vault is locked');
       const id = item.id || crypto.randomUUID();
-      const existing = this.findBlobItem(id);
+      const existing = blob.items.find((i) => i.id === id);
       const prior = existing ? await this.openItem(existing) : null;
       this.assertGen(g);
       const now = Date.now();
@@ -902,34 +986,44 @@ export class PassVaultStore implements VaultStore {
           )
         : await cryptoEngine.generateItemKey();
 
-      let history = dropHistory ? [] : prior?.history ?? item.history ?? [];
-      if (prior && !dropHistory) {
-        // attachments are not snapshotted (would multiply blob size by maxHistory)
-        const { history: _h, attachments: _a, ...snap } = prior;
-        const snapshot = await this.sealJson(itemKey, snap, histAad(id));
-        history = [...history, { at: prior.updatedAt, snapshot }].slice(-this.maxHistory);
-      }
+      let history = opts.dropHistory ? [] : prior?.history ?? item.history ?? [];
+      if (prior && !opts.dropHistory) history = [...history, await this.snapshot(itemKey, prior)].slice(-this.maxHistory);
 
+      const { lineage: _l, attachments, ...content } = item;
       const next: VaultItem = {
-        ...item,
+        ...content,
         id,
         vaultId,
         createdAt: prior?.createdAt ?? (item.createdAt || now),
         updatedAt: prior ? Math.max(now, prior.updatedAt + 1) : now,
         history,
       };
+      if (prior) next.lineage = [...lineageOf(prior), prior.updatedAt].slice(-MAX_LINEAGE);
+      const files = prior && !opts.files ? prior.attachments : attachments;
+      if (files?.length) next.attachments = files;
 
       const tomb = blob.tombstones?.find((t) => t.id === id);
-      const ver = Math.max(this.index.get(id)?.ver ?? 0, tomb?.ver ?? 0) + 1;
+      const ver = Math.max((d.idx.get(id) ?? this.index.get(id))?.ver ?? 0, tomb?.ver ?? 0) + 1;
       const { entry, idx } = await this.sealEntry(next, itemKey, vk, ver);
-      // lock() ran meanwhile: do not persist or repopulate the in-memory index
-      this.assertGen(g);
       this.replaceBlobItem(blob, entry);
       if (tomb && blob.tombstones) blob.tombstones = blob.tombstones.filter((t) => t.id !== id);
       blob.updatedAt = now;
-      if (persist) await this.storage.saveBlob(blob);
-      if (g === this.gen) this.index.set(id, idx);
-      return { id };
+      d.idx.set(id, idx);
+      return id;
+  }
+
+  /** History entry of an item. Attachments are left out (they would multiply the blob size by maxHistory). */
+  private async snapshot(itemKey: RawKey, item: VaultItem): Promise<NonNullable<VaultItem['history']>[number]> {
+    const { history: _h, attachments: _a, lineage: _l, ...snap } = item;
+    return { at: item.updatedAt, snapshot: await this.sealJson(itemKey, snap, histAad(item.id)) };
+  }
+
+  private async openSnapshot(itemKey: RawKey, id: string, s: Sealed): Promise<VaultItem> {
+    const bytes = await cryptoEngine.open(itemKey, s, histAad(id));
+    try {
+      return parseBytes<VaultItem>(bytes);
+    } finally {
+      cryptoEngine.zero(bytes);
     }
   }
 
@@ -943,28 +1037,25 @@ export class PassVaultStore implements VaultStore {
     return (cur.history ?? []).map((h, index) => ({ at: h.at, index }));
   }
 
-  async restoreVersion(id: number | string, index: number): Promise<void> {
-    this.requireUnlocked();
-    const g = this.gen;
-    const sid = String(id);
-    const it = this.findBlobItem(sid);
-    if (!it || !this.index.has(sid)) throw new Error('item not found');
-    const cur = await this.openItem(it);
-    const entry = cur.history?.[index];
-    if (!Number.isInteger(index) || !entry) throw new Error('history entry not found');
-    const ik = await cryptoEngine.unwrapKey(this.vaultKey(it.vaultId), it.wrappedItemKey, wrapItemAad(it.vaultId, sid));
-    const bytes = await cryptoEngine.open(ik, entry.snapshot, histAad(sid));
-    let snap: VaultItem;
-    try {
-      snap = parseBytes<VaultItem>(bytes);
-    } finally {
-      cryptoEngine.zero(bytes);
-    }
-    this.assertGen(g);
-    // saveItem seals the pre-restore state as a new history entry and keeps existing history
-    const restored: VaultItem = { ...snap, id: sid, vaultId: cur.vaultId, history: cur.history };
-    if (cur.attachments) restored.attachments = cur.attachments; // keep current attachments
-    await this.saveItem(restored);
+  restoreVersion(id: number | string, index: number): Promise<void> {
+    return this.exclusive(async () => {
+      this.requireUnlocked();
+      const g = this.gen;
+      const sid = String(id);
+      const it = this.findBlobItem(sid);
+      if (!it || !this.index.has(sid)) throw new Error('item not found');
+      const cur = await this.openItem(it);
+      const entry = cur.history?.[index];
+      if (!Number.isInteger(index) || !entry) throw new Error('history entry not found');
+      const ik = await cryptoEngine.unwrapKey(this.vaultKey(it.vaultId), it.wrappedItemKey, wrapItemAad(it.vaultId, sid));
+      const snap = await this.openSnapshot(ik, sid, entry.snapshot);
+      this.assertGen(g);
+      // writeItem seals the pre-restore state as a new history entry and keeps history and files.
+      // Where the item lives (list, archive, trash, favorites) is not content: an old version must not move it to the trash.
+      const d = this.draft();
+      await this.writeItem(d, { ...snap, id: sid, vaultId: cur.vaultId, trashed: cur.trashed, archived: cur.archived, favorite: cur.favorite });
+      await this.commit(d, g);
+    });
   }
 
   private toIndex(i: VaultItem, ver: number, dataHash: string): IndexEntry {
@@ -993,24 +1084,21 @@ export class PassVaultStore implements VaultStore {
   async deleteItem(id: string, hard = false): Promise<void> {
     this.requireUnlocked();
     if (!hard) {
-      const item = await this.getItem(id);
-      if (!item || item.trashed) return;
-      await this.saveItem({ ...item, trashed: true });
+      await this.updateItem(id, (item) => (item.trashed ? null : { ...item, trashed: true }));
       return;
     }
     await this.exclusive(async () => {
       const accountKey = this.requireUnlocked();
       const g = this.gen;
-      const blob = this.blob;
-      if (!blob) throw new Error('vault is locked');
+      const d = this.draft();
+      const { blob } = d;
       const prev = Math.max(this.index.get(id)?.ver ?? 0, blob.tombstones?.find((t) => t.id === id)?.ver ?? 0);
       const t = { id, deletedAt: Date.now(), ver: prev + 1 };
       const proof = await cryptoEngine.seal(accountKey, TOMB_PLAINTEXT, tombAad(t));
-      this.assertGen(g);
       blob.items = blob.items.filter((i) => i.id !== id);
       blob.tombstones = [...(blob.tombstones ?? []).filter((x) => x.id !== id), { ...t, proof }];
       blob.updatedAt = Date.now();
-      await this.storage.saveBlob(blob);
+      await this.commit(d, g);
       this.index.delete(id);
     });
   }
@@ -1053,7 +1141,7 @@ export class PassVaultStore implements VaultStore {
   }
 
   /** Open + verify a remote entry: key unwrap (AAD-bound), meta, id/vault, data hash, data decrypt. */
-  private async verifyRemote(r: BlobItem, rvk: RawKey): Promise<IndexEntry> {
+  private async verifyRemote(r: BlobItem, rvk: RawKey): Promise<{ m: IndexEntry; item: VaultItem; ik: RawKey }> {
     const ik = await cryptoEngine.unwrapKey(rvk, r.wrappedItemKey, wrapItemAad(r.vaultId, r.id));
     const m = await this.openMeta(rvk, r);
     if (m.id !== r.id || m.vaultId !== r.vaultId) throw new Error('id mismatch');
@@ -1063,16 +1151,45 @@ export class PassVaultStore implements VaultStore {
     if (m.dataHash !== (await sha256Hex(r.data.ct))) throw new Error('data hash mismatch');
     const bytes = await cryptoEngine.open(ik, r.data, itemAad(r.id));
     try {
-      if (parseBytes<VaultItem>(bytes).id !== r.id) throw new Error('data id mismatch');
+      const item = parseBytes<VaultItem>(bytes);
+      if (item.id !== r.id) throw new Error('data id mismatch');
+      return { m, item, ik };
     } finally {
       cryptoEngine.zero(bytes);
     }
-    return m;
+  }
+
+  /**
+   * One item out of two copies that were changed apart. The newer copy wins, gets what only the older one changed,
+   * and both stay in the history, so no edit is lost without a trace. Its new save time makes it a descendant of both.
+   */
+  private async mergeDiverged(win: VaultItem, lose: VaultItem, ik: RawKey): Promise<VaultItem> {
+    const [wl, ll] = [lineageOf(win), lineageOf(lose)];
+    const common = wl.filter((at) => ll.includes(at));
+    const snaps = [...(win.history ?? []), ...(lose.history ?? [])];
+    let base: VaultItem | null = null;
+    for (const at of common.reverse()) {
+      const s = snaps.find((h) => h.at === at);
+      if (!s) continue;
+      base = await this.openSnapshot(ik, win.id, s.snapshot).catch(() => null);
+      break;
+    }
+    const merged = mergeCopies(win, lose, base);
+    // a version one side knows of but no longer holds was cleared there ("delete history"): do not bring it back
+    const cleared = (line: number[], i: VaultItem) => new Set(line.filter((at) => !i.history?.some((h) => h.at === at)));
+    const [wc, lc] = [cleared(wl, win), cleared(ll, lose)];
+    const kept = new Map(snaps.filter((h) => !wc.has(h.at) && !lc.has(h.at)).map((h) => [h.at, h]));
+    for (const i of [lose, win]) kept.set(i.updatedAt, await this.snapshot(ik, i));
+    merged.history = [...kept.values()].sort((a, b) => a.at - b.at).slice(-this.maxHistory);
+    merged.lineage = [...new Set([...wl, ...ll, win.updatedAt, lose.updatedAt])].sort((a, b) => a - b).slice(-MAX_LINEAGE);
+    merged.updatedAt = Math.max(win.updatedAt, lose.updatedAt) + 1;
+    merged.createdAt = Math.min(win.createdAt, lose.createdAt);
+    return merged;
   }
 
   /**
    * Merge a remote blob. Items that fail verification are skipped; reasons are
-   * available from integrityWarnings(). Merge order: (ver, then updatedAt).
+   * available from integrityWarnings(). Merge order: (ver, then updatedAt); copies changed apart are merged (mergeDiverged).
    */
   importBlob(remote: AccountBlob): Promise<void> {
     return this.exclusive(async () => {
@@ -1131,8 +1248,10 @@ export class PassVaultStore implements VaultStore {
           continue;
         }
         let m: IndexEntry;
+        let item: VaultItem;
+        let ik: RawKey;
         try {
-          m = await this.verifyRemote(r, rvk);
+          ({ m, item, ik } = await this.verifyRemote(r, rvk));
         } catch {
           warnings.push(`item ${r.id}: remote integrity check failed, not merged`);
           continue;
@@ -1141,9 +1260,18 @@ export class PassVaultStore implements VaultStore {
         if (tomb && tomb.ver >= m.ver) continue; // deleted: do not resurrect
         const rUpdated = Math.min(m.updatedAt, now + MAX_SKEW_MS);
         const local = this.index.get(r.id);
+        const lit = local && local.dataHash !== m.dataHash ? this.findBlobItem(r.id) : undefined;
+        if (local && lit) {
+          const mine = await this.openItem(lit).catch(() => null); // damaged local copy: the usual rule below decides
+          if (mine && diverged(mine, item, this.maxHistory)) {
+            const merged = local.updatedAt >= rUpdated ? await this.mergeDiverged(mine, item, ik) : await this.mergeDiverged(item, mine, ik);
+            accepted.push(await this.sealEntry({ ...merged, vaultId: mine.vaultId }, ik, this.vaultKey(mine.vaultId), Math.max(local.ver, m.ver) + 1));
+            if (tomb) tombs.delete(r.id);
+            continue;
+          }
+        }
         if (local && (local.ver > m.ver || (local.ver === m.ver && local.updatedAt >= rUpdated))) continue;
         const lvk = this.vaultKeys.get(r.vaultId) ?? rvk;
-        const ik = await cryptoEngine.unwrapKey(rvk, r.wrappedItemKey, wrapItemAad(r.vaultId, r.id));
         const idx: IndexEntry = { ...m, updatedAt: rUpdated };
         accepted.push({
           idx,
@@ -1160,24 +1288,19 @@ export class PassVaultStore implements VaultStore {
       }
       this.assertGen(g);
 
-      // commit (synchronous from here until saveBlob)
-      for (const v of newVaults) {
-        blob.vaults.push(v);
-        const k = remoteKeys.get(v.meta.id);
-        if (k) this.vaultKeys.set(v.meta.id, k);
-      }
+      const d = this.draft();
+      d.blob.vaults.push(...newVaults);
       for (const a of accepted) {
-        this.replaceBlobItem(blob, a.entry);
-        this.index.set(a.entry.id, a.idx);
+        this.replaceBlobItem(d.blob, a.entry);
+        d.idx.set(a.entry.id, a.idx);
       }
+      const gone = new Set<string>();
       for (const t of tombs.values()) {
-        const local = this.index.get(t.id);
-        if (this.findBlobItem(t.id) && (!local || local.ver <= t.ver)) {
-          blob.items = blob.items.filter((i) => i.id !== t.id);
-          this.index.delete(t.id);
-        }
+        const local = d.idx.get(t.id) ?? this.index.get(t.id);
+        if (!local || local.ver <= t.ver) gone.add(t.id);
       }
-      blob.tombstones = [...tombs.values()];
+      d.blob.items = d.blob.items.filter((i) => !gone.has(i.id));
+      d.blob.tombstones = [...tombs.values()];
       // adopt the account share keypair from a remote that has one when we have none
       if (!blob.accountPrivateKey && remote.accountPrivateKey && remote.accountPublicKey) {
         let adopt = false;
@@ -1190,13 +1313,16 @@ export class PassVaultStore implements VaultStore {
         }
         this.assertGen(g);
         if (adopt && remote.accountPrivateKey && remote.accountPublicKey) {
-          blob.accountPublicKey = remote.accountPublicKey;
-          blob.accountPrivateKey = remote.accountPrivateKey;
+          d.blob.accountPublicKey = remote.accountPublicKey;
+          d.blob.accountPrivateKey = remote.accountPrivateKey;
         }
       }
-      blob.updatedAt = Math.max(blob.updatedAt, Math.min(remote.updatedAt, now + MAX_SKEW_MS));
+      d.blob.updatedAt = Math.max(blob.updatedAt, Math.min(remote.updatedAt, now + MAX_SKEW_MS));
+      await this.commit(d, g);
       this.warnings = warnings;
-      await this.storage.saveBlob(blob);
+      if (g !== this.gen) return;
+      for (const v of newVaults) this.vaultKeys.set(v.meta.id, remoteKeys.get(v.meta.id)!);
+      for (const id of gone) this.index.delete(id);
     });
   }
 }
