@@ -20,7 +20,8 @@ Legend: ⬜ not started · 🟨 partial · ✅ done. Status as of 2026-12-16 (37
 - ✅ Secret Key (two-secret unlock, HKDF-bound)
 - ✅ AES-256-GCM per-item encryption, wrapped key hierarchy (AAD-bound)
 - ✅ Master-password change (re-derive account key, re-wrap all vault keys + tombstones, fresh KDF).
-  Note: changes the KDF, so other synced devices must re-link (known limitation).
+  On a synced device the vault and the server login change in one server call (`POST /v1/accounts/:id/rekey`), then locally;
+  when the server does not take it, nothing changes anywhere. Other devices then ask to sign in again.
 - ✅ Auto-lock (idle, timeout, browser close, manual) + unlock throttling/lockout
 - ✅ Biometric / platform quick-unlock (WebAuthn PRF seals the master password with a device-bound,
   biometric-gated key; invalidated on password change). **Needs real-browser verification.**
@@ -28,22 +29,26 @@ Legend: ⬜ not started · 🟨 partial · ✅ done. Status as of 2026-12-16 (37
 
 ## 3. Autofill
 - ✅ Login form detection (autocomplete tokens + heuristics + shadow DOM)
-- ✅ Inline autofill menu (closed shadow root, keyboard nav)
+- ✅ Inline autofill menu (closed shadow root, keyboard nav). Nothing is preselected, so Enter stays with the page; a pick counts
+  only on a row that has been on screen for 0.3 s, and for cards/identities only when nothing of the page lies over it
 - ✅ Scheme/port-aware, PSL-correct origin matching (no cross-tenant leak, HTTPS-gated)
 - ✅ Save/update prompt: background stages the login per tab (2 min), page-side bar asks, password never returns to the page (form-post + SPA submit; Chrome-verify pending)
 - 🟨 Credit card & identity autofill: text inputs + `<select>` (expiry month/year, country, state) matched by
   value or visible text (TR/EN month names, 2/4-digit years, country code ↔ name, diacritics-insensitive) with change events.
+  Card fields with `type=tel` and masked CVVs are recognised.
   **Needs real checkout-form verification.**
-- 🟨 TOTP after login
+- 🟨 TOTP after login (fills single-digit boxes too)
 - ✅ Per-site never-fill list (Settings; an entry covers its subdomains), enforced in the background by `items.forOrigin` + `fill.profiles`
-- ⬜ Context-menu fill
+- ✅ Context-menu and shortcut fill
+- ✅ "Inline menu" and "submit after autofill" settings
 
 ## 4. Passkeys (WebAuthn)
 - ✅ Intercept create/get (MAIN-world hook + isolated bridge)
 - ✅ ES256 software authenticator, attestation 'none', stored in vault
 - ✅ Extension-rendered consent prompt (page-unforgeable); rpId suffix validation
 - ✅ Sync across devices (passkey items ride the encrypted blob)
-- 🟨 Conditional UI (capabilities reported; full conditional-mediation flow partial)
+- ✅ Found by rpId on every subdomain; the prompt lists the accounts when there are several; an aborted request closes its prompt
+- ⬜ Conditional UI (passkeys in the field's menu): such requests go to the browser
 
 ## 5. Generators — ✅ random password, passphrase (full EFF list), PIN, strength meter
 ## 6. TOTP / 2FA — ✅ RFC 6238 (SHA1/256/512, 6–8 digits), otpauth parse, Steam, live countdown
@@ -55,7 +60,8 @@ Legend: ⬜ not started · 🟨 partial · ✅ done. Status as of 2026-12-16 (37
 - ✅ Popup dashboard: health score + categorized issues + online breach check
 
 ## 8. Sync & sharing
-- ✅ Cross-device E2E sync (encrypted blobs, tamper-evident merge, tombstones, delta)
+- ✅ Cross-device E2E sync (encrypted blobs, tamper-evident merge, tombstones). Edits of one item on two devices are merged field by field; of two
+  different values for the same field the newer one wins and the other stays in the item's history
 - 🟨 Account auth (bearer-token device linking; SRP/2-secret is the production TODO)
 - ✅ One-time secure share link (encrypted to a link key, server stores ciphertext,
   self-destructs on first view, standalone viewer page)

@@ -16,6 +16,7 @@ never sees keys or plaintext, and never logs bodies or tokens. Tokens are stored
 | POST | `/v1/accounts` | returns `{ accountId, token }` (201) |
 | GET | `/v1/accounts/:id/blob` | Bearer. `{ blob, version }`, or 404 when empty |
 | PUT | `/v1/accounts/:id/blob` | Bearer, `If-Match: <version>` (0 for first push), body `{ blob: string }`, returns `{ version }`; 409 `{ version }` on mismatch |
+| POST | `/v1/accounts/:id/rekey` | Bearer, email accounts. `{ kdf, authKey, blob, version }`: vault under its new key and the matching login in one step, returns `{ version }`; 409 `{ version }` on mismatch; signs other devices out |
 | GET | `/v1/accounts/:id/events` | Bearer. SSE; emits `change` with `{ version }` on each PUT |
 
 401 for a missing or wrong token (constant-time hash compare).

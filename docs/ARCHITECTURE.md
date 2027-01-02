@@ -44,6 +44,24 @@ sees plaintext: it stores only encrypted blobs. All crypto happens on the client
 **Rule:** content scripts and UI NEVER hold the master key or decrypted secrets longer than
 a single fill. They request a specific secret over RPC; the worker returns just that value.
 
+## Worker lifetime and locking
+
+Chrome stops an idle worker after 30 s, which would drop the keys. While the vault is unlocked the worker pings an
+extension API every 20 s (`src/background/lifecycle.ts`); the auto-lock alarm, system idle and a manual lock end it.
+Popup/options activity (`vault.active`) restarts the auto-lock countdown. Event listeners are registered before the
+first `await`, otherwise the event that woke the worker is lost.
+
+## Writes, merges and password changes
+
+- The store writes first and adopts after (`draft`/`commit` in `src/core/vault/store.ts`): a failed write leaves the
+  vault in memory as it was and the caller gets the error. `updateItem(id, fn)` is the way to change one item.
+- Items carry a `lineage` of version ids. When neither copy descends from the other, `mergeCopies` merges three ways
+  against the common version and keeps the losing copy in the history.
+- Password change: `changeMasterPassword(old, new, publish)` hands the re-keyed vault and its login to `publish`
+  (`account.rekey`) before it is stored here. The server checks the version and changes both or neither.
+- A sync body is limited to 16 MiB (`MAX_PUSH_CHARS`); files that would exceed it are refused when added.
+- The web app runs in one tab at a time (`desktop/oneTab.ts`), because each tab writes the whole storage.
+
 ## Module ownership (so agents don't collide)
 
 | Area | Path | Owner module |
@@ -73,6 +91,8 @@ request/response as a discriminated union. No ad-hoc `chrome.runtime.sendMessage
 - **TypeScript strict**, React 18 for UI, Zustand for UI state.
 - Crypto: Web Crypto + `@noble/*` + `hash-wasm` (Argon2id wasm).
 - Tests: Vitest. Crypto and TOTP modules MUST have unit tests with known-answer vectors.
+- `npm run pages`: the built extension in a real headless Edge against ordinary and hostile pages on localhost
+  (fill, save prompt, passkey prompt, clipboard). Run it after touching `src/content/` or the passkey/fill handlers.
 
 ## Phasing
 
