@@ -5,11 +5,12 @@
  * do not exist on desktop. chrome.idle and the offscreen clipboard clear are backed by Rust commands.
  */
 import { OFFSCREEN_CLEAR } from '@/background/clipboard';
+import { openWebStore } from './webStore';
 
 type Listener = (msg: unknown, sender: unknown, send: (r: unknown) => void) => boolean | void;
 type Obj = Record<string, unknown>;
 
-/** Persistence: a Rust-side file inside Tauri (survives reinstall/webview resets); localStorage in a plain browser. */
+/** Persistence: a Rust-side file inside Tauri (survives reinstall/webview resets); IndexedDB in a plain browser. */
 interface Persist { load(): Promise<string>; /** rejects when nothing was stored */ save(s: string): Promise<void> }
 
 const tauriInvoke = (globalThis as unknown as { __TAURI_INTERNALS__?: { invoke(cmd: string, args?: object): Promise<unknown> } }).__TAURI_INTERNALS__?.invoke;
@@ -26,6 +27,10 @@ function persistence(): Persist | null {
         return done;
       },
     };
+  }
+  if (typeof indexedDB !== 'undefined') {
+    const store = openWebStore();
+    return { load: async () => (await store).load(), save: async (s) => (await store).save(s) };
   }
   if (typeof localStorage !== 'undefined') {
     return { load: async () => localStorage.getItem('pv:chrome-storage') ?? '{}', save: async (s) => localStorage.setItem('pv:chrome-storage', s) };

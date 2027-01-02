@@ -30,7 +30,7 @@ const DICT: Record<string, { tr: string; en: string }> = { ...optionStrings, ...
 const TEMPLATE_FIELD = /^(username|password|cardholder|number|expiry|cvv|pin|firstName|lastName|email|phone|address|bankName|holder|iban|swift)$/;
 const USED_KEY = 'pv:used';
 const SORT_KEY = 'pv:sort';
-const SIGNIN_ERRORS = ['wrong-credentials', 'invalid-secret-key', 'local-vault-not-empty', 'empty-account', 'rate-limited', 'network', 'invalid-email', 'invalid-server'];
+const SIGNIN_ERRORS = ['wrong-credentials', 'invalid-secret-key', 'local-vault-not-empty', 'empty-account', 'rate-limited', 'network', 'storage-full', 'invalid-email', 'invalid-server'];
 const ACCOUNT_ERRORS: Record<string, string> = {
   'wrong-password': 'accErrPassword', 'invalid-code': 'accErrCode', 'email-taken': 'accErrTaken', 'rate-limited': 'accErrRate',
   network: 'accErrNetwork', 'invalid-email': 'accErrEmail', 'invalid-server': 'urlInvalid',

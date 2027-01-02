@@ -1,4 +1,4 @@
-// iPhone / browser web app: the desktop app without Tauri (vault in localStorage), plus phone layout.
+// iPhone / browser web app: the desktop app without Tauri (vault in IndexedDB), plus phone layout.
 import './web.css';
 import '../desktop/main';
 import { INSTALL_HINT_KEY, installHintText, shouldShowInstallHint, updateText } from '../src/lib/installHint';

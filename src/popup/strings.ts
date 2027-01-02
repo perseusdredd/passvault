@@ -190,6 +190,7 @@ export const strings = d({
   'signin.err.wrong-credentials': { tr: 'E-posta, ana parola veya Gizli Anahtar yanlış.', en: 'Wrong email, master password or Secret Key.' },
   'signin.err.invalid-secret-key': { tr: 'Gizli Anahtar biçimi hatalı; Acil Durum Kiti\'nden kopyala.', en: 'Secret Key looks wrong; copy it from your Emergency Kit.' },
   'signin.err.local-vault-not-empty': { tr: 'Bu cihazda kayıtlı öğeler olan bir kasa var; üzerine yazılmaz. Bu kasayı Ayarlar > Hesap ile hesaba bağla.', en: 'This device already has a vault with items; it will not be overwritten. Connect it via Settings > Account instead.' },
+  'signin.err.storage-full': { tr: 'Bu cihazda kasa için yer kalmadı.', en: 'There is no room left for the vault on this device.' },
   'signin.err.empty-account': { tr: 'Hesapta henüz kasa yok; ilk cihazda kasayı yükle.', en: 'The account has no vault yet; upload it from your first device.' },
   'signin.err.rate-limited': { tr: 'Çok fazla deneme; biraz sonra tekrar dene.', en: 'Too many attempts; try again later.' },
   'signin.err.network': { tr: 'Sunucuya ulaşılamadı.', en: 'Could not reach the server.' },

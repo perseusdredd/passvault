@@ -50,8 +50,8 @@ export function createAccount(deps: Deps) {
   const net = async <T>(fn: () => Promise<T>): Promise<T | AccountResult> => {
     try {
       return await fn();
-    } catch {
-      return { ok: false, error: 'network' };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error && e.name === 'QuotaExceededError' ? 'storage-full' : 'network' };
     }
   };
   const save = (info: AccountInfo) => chrome.storage.local.set({ [ACCOUNT_KEY]: info });

@@ -82,7 +82,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   );
 }
 
-const SIGNIN_ERRORS = ['wrong-credentials', 'invalid-secret-key', 'local-vault-not-empty', 'empty-account', 'rate-limited', 'network', 'invalid-email', 'invalid-server'];
+const SIGNIN_ERRORS = ['wrong-credentials', 'invalid-secret-key', 'local-vault-not-empty', 'empty-account', 'rate-limited', 'network', 'storage-full', 'invalid-email', 'invalid-server'];
 
 /** New device: email + master password + Secret Key → the account's vault, unlocked. */
 function SignIn({ onDone, onBack }: { onDone: () => void; onBack: () => void }) {

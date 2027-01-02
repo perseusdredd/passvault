@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-// Service worker of the web app: the vault (in localStorage) opens offline. Built by web/vite.config.ts,
+// Service worker of the web app: the vault (in IndexedDB) opens offline. Built by web/vite.config.ts,
 // which replaces the manifest placeholder with this build's files. No imports at runtime: one plain script.
 import { isSkipWaiting, serverDown, swAction, swCacheKey } from '../src/lib/swRules';
 
