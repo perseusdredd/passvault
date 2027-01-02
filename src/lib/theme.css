@@ -63,7 +63,7 @@
 }
 
 html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-body { font-family: var(--font); }
+body { font-family: var(--font); overflow-wrap: break-word; }
 .mono, code, .secret-key, .totp-code { font-family: var(--font-mono); }
 h1, h2, h3, .screen-title, .detail-title { font-family: var(--font-display); letter-spacing: -.02em; line-height: 1.15; }
 .screen-title { font-size: 20px; font-weight: 650; }
