@@ -1,12 +1,13 @@
 // Accessibility audit: runs axe-core over every popup/options screen of the desktop dev build in headless Edge.
-// usage: npm run desktop:dev (port 5173), then: node scripts/a11y-audit.mjs [outDir] [port]
+// usage: npm run desktop:dev (port 5173), then: node scripts/a11y-audit.mjs [light|dark] [outDir] [port]
 // Prints violations per screen and theme; exits 1 when any serious/critical violation remains.
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const [out = mkdtempSync(join(tmpdir(), 'pv-a11y-')), port = '9361'] = process.argv.slice(2);
+const themes = ['light', 'dark'].filter((x) => !['light', 'dark'].includes(process.argv[2]) || x === process.argv[2]); // one theme per process: two can run at once
+const [out = mkdtempSync(join(tmpdir(), 'pv-a11y-')), port = themes[0] === 'dark' ? '9362' : '9361'] = process.argv.slice(themes.length === 2 ? 2 : 3);
 mkdirSync(out, { recursive: true });
 const axeSrc = readFileSync(new URL('../node_modules/axe-core/axe.min.js', import.meta.url), 'utf8');
 const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', [
@@ -51,9 +52,9 @@ const audit = async (screen, theme) => {
 
 await cdp('Emulation.setDeviceMetricsOverride', { width: 380, height: 600, deviceScaleFactor: 1, mobile: false });
 await cdp('Page.navigate', { url: 'http://localhost:5173/' }); await sleep(3000);
-for (const theme of ['light', 'dark']) {
+for (const theme of themes) {
   await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
-  if (theme === 'light') {
+  if (theme === themes[0]) {
     await audit('onboarding', theme);
     await rpc('vault.create', { masterPassword: 'audit-master-1' });
     const login = (title, pw) => ({ id: '', type: 'login', title, vaultId: '', tags: ['work'], favorite: title === 'GitHub', archived: false, trashed: false, createdAt: 0, updatedAt: 0,
