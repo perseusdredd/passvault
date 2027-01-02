@@ -46,7 +46,10 @@ export async function startBackground(
     onRearm: () => sync.rearm(),
     onClipboardAlarm: () => clipboard.flush(),
     onOtherAlarm: (name) => sync.onAlarm(name),
-    onLocked: () => clipboard.flushPending(), // auto-lock: a copied secret does not outlive the unlocked vault
+    onLocked: () => {
+      clipboard.flushPending(); // auto-lock: a copied secret does not outlive the unlocked vault
+      void sync.flush();
+    },
   });
   const fillApi = chromeFillTriggerApi();
   const fillTriggers = fillApi

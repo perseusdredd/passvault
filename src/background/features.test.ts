@@ -34,6 +34,7 @@ async function setup(extra: Partial<Parameters<typeof createHandlers>[0]> = {}) 
   await store.init();
   const syncKv = memoryKv();
   const syncCalls: Array<{ cfg: unknown }> = [];
+  const pushes: string[] = [];
   let syncFail: Error | null = null;
   const handlers = createHandlers({
     store,
@@ -46,6 +47,7 @@ async function setup(extra: Partial<Parameters<typeof createHandlers>[0]> = {}) 
           syncCalls.push({ cfg });
           if (syncFail) throw syncFail;
         },
+        pushLocal: async (s) => { pushes.push(s.state().state); return true; },
       };
     },
     registerAccount: async () => ({ accountId: 'acc-1', token: 'tok-secret' }),
@@ -54,7 +56,7 @@ async function setup(extra: Partial<Parameters<typeof createHandlers>[0]> = {}) 
   });
   const call = <M extends RpcMethod>(method: M, payload: RpcReq<M>, sender: SenderContext = { kind: 'extension' }) =>
     dispatch(handlers, { __passvault: true, method, payload }, sender) as Promise<any>;
-  return { store, data, call, syncKv, syncCalls, failSync: (e: Error | null) => (syncFail = e) };
+  return { store, data, call, syncKv, syncCalls, pushes, failSync: (e: Error | null) => (syncFail = e) };
 }
 
 describe('sync handlers', () => {
@@ -135,6 +137,19 @@ describe('sync handlers', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('locking right after a save uploads it at once, and only once', async () => {
+    await c.call('vault.create', { masterPassword: 'm' });
+    await c.call('sync.link', { serverUrl: 'https://s.example.com', accountId: 'a', token: 't' });
+    await c.call('sync.now', {});
+    const item = { id: '', type: 'login', title: 'x', vaultId: '', tags: [], favorite: false, archived: false, trashed: false, createdAt: 0, updatedAt: 0, uris: [], sections: [] } as never;
+    await c.call('items.save', { item });
+    await c.call('vault.lock', {});
+    await vi.waitFor(() => expect(c.pushes).toEqual(['locked']));
+    await c.call('vault.lock', {});
+    await new Promise((r) => setTimeout(r, 20));
+    expect(c.pushes).toHaveLength(1);
   });
 });
 

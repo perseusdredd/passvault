@@ -113,6 +113,8 @@ export interface ServerOptions {
 }
 
 const sha256hex = (s: string) => createHash('sha256').update(s).digest('hex');
+/** Content is part of it: a restored backup can reach the same version number with another vault. */
+const blobTag = (version: number, blob: string) => `${version}-${sha256hex(blob).slice(0, 32)}`;
 
 function safeEqualHex(a: string, b: string): boolean {
   const ba = Buffer.from(a, 'hex');
@@ -127,7 +129,7 @@ function cors(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', corsOrigin);
   if (corsOrigin !== '*') res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, If-Match');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, If-Match, If-None-Match');
   res.setHeader('Access-Control-Max-Age', '600');
 }
 
@@ -480,7 +482,10 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
     if (kind === 'blob' && method === 'GET') {
       const rec = store.get(id);
       if (!rec) return send(res, 404, { error: 'empty' });
-      return send(res, 200, { blob: rec.blobJson, version: rec.version });
+      // in the body, not a header: a compressing proxy rewrites ETag headers
+      const etag = blobTag(rec.version, rec.blobJson);
+      if (req.headers['if-none-match'] === etag) return send(res, 304);
+      return send(res, 200, { blob: rec.blobJson, version: rec.version, etag });
     }
 
     if (kind === 'blob' && method === 'PUT') {
@@ -506,7 +511,7 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
       if (expected !== current) return send(res, 409, { version: current });
       const version = store.put(id, blob);
       for (const l of listeners.get(id) ?? []) l.write(`event: change\ndata: ${JSON.stringify({ version })}\n\n`);
-      return send(res, 200, { version });
+      return send(res, 200, { version, etag: blobTag(version, blob) });
     }
 
     if (kind === 'events' && method === 'GET') {

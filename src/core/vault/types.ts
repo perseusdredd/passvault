@@ -126,5 +126,6 @@ export interface VaultStore {
   /** export the full encrypted blob (for sync upload) */
   exportBlob(): Promise<AccountBlob | null>;
   /** merge a remote blob (sync download) — an item changed on both sides is merged, both versions stay in its history */
-  importBlob(remote: AccountBlob): Promise<void>;
+  /** resolves true when this vault now holds something `remote` lacks (so it is worth uploading) */
+  importBlob(remote: AccountBlob): Promise<boolean>;
 }

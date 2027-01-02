@@ -76,7 +76,7 @@ describe('SyncClient + server', () => {
     expect(await ca.pull()).toBeNull();
 
     const blob = await blobOf(a);
-    expect(await ca.push(blob, 0)).toEqual({ version: 1 });
+    expect(await ca.push(blob, 0)).toMatchObject({ version: 1 });
     const got = await ca.pull();
     expect(got?.version).toBe(1);
     expect(got?.blob).toEqual(blob);
@@ -104,7 +104,7 @@ describe('SyncClient + server', () => {
     const { ca, cb } = await linkedClients();
 
     // A uploads initial state (v1)
-    expect(await ca.push(await blobOf(a), 0)).toEqual({ version: 1 });
+    expect(await ca.push(await blobOf(a), 0)).toMatchObject({ version: 1 });
 
     // B changes the vault and syncs (v2)
     const bItem = await b.saveItem(login('from-B'));
@@ -154,6 +154,69 @@ describe('SyncClient + server', () => {
     expect(r.retried).toBe(true);
     expect(r.pushed).toBe(true);
     expect((await a.listItems()).map((i) => i.title).sort()).toEqual(['local', 'one', 'race']);
+  });
+
+  /** counts what crosses the wire; `old` hides the etag, like a server that does not know it yet */
+  const counting = (creds: { accountId: string; token: string }, old = false) => {
+    const n = { full: 0, same: 0, put: 0 };
+    const c = new SyncClient(async (input, init) => {
+      const res = await fetch(input, init);
+      if (init?.method === 'PUT') n.put++;
+      else if (res.status === 304) n.same++;
+      else if (res.ok) n.full++;
+      if (!old || res.status !== 200) return res;
+      const { etag: _, ...rest } = (await res.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify(rest));
+    });
+    c.configure({ serverUrl: base, ...creds });
+    return { c, n };
+  };
+
+  it.each([false, true])('devices with nothing new upload nothing and come to rest (old server: %s)', async (old) => {
+    const { a, b, firstId } = await twoDevices();
+    const { creds } = await linkedClients();
+    const [x, y] = [counting(creds, old), counting(creds, old)];
+    await x.c.sync(a);
+    await y.c.sync(b);
+    await b.saveItem(login('from-B'));
+    await a.updateItem(firstId, (i) => ({ ...i, title: 'A' }));
+    await b.updateItem(firstId, (i) => ({ ...i, favorite: true }));
+    for (let i = 0; i < 3; i++) { await x.c.sync(a); await y.c.sync(b); }
+    const before = [x.n.put, y.n.put, x.n.full, y.n.full];
+    for (let i = 0; i < 3; i++) {
+      expect((await x.c.sync(a)).pushed).toBe(false);
+      expect((await y.c.sync(b)).pushed).toBe(false);
+    }
+    expect([x.n.put, y.n.put]).toEqual(before.slice(0, 2));
+    if (!old) expect([x.n.full, y.n.full]).toEqual(before.slice(2));
+    for (const s of [a, b]) expect(await s.getItem(firstId)).toMatchObject({ title: 'A', favorite: true });
+    const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort().map(([k, x]) => [k, sorted(x)])) : v;
+    const reloaded = { ...a, exportBlob: async () => sorted(await a.exportBlob()), importBlob: a.importBlob.bind(a) } as unknown as PassVaultStore; // what chrome.storage does
+    expect((await x.c.sync(reloaded)).pushed).toBe(false);
+    // a fresh start knows nothing and still has nothing to upload; a deletion travels both ways
+    const z = counting(creds, old);
+    expect(await z.c.sync(a)).toMatchObject({ pushed: false, merged: true });
+    await a.deleteItem(firstId);
+    expect((await z.c.sync(a)).pushed).toBe(true);
+    await y.c.sync(b);
+    expect((await b.listItems()).map((i) => i.title)).toEqual(['from-B']);
+  });
+
+  it('a change made just before locking is uploaded by the locked vault, unless another device was faster', async () => {
+    const { a, b } = await twoDevices();
+    const { ca, cb } = await linkedClients();
+    expect(await ca.pushLocal(a)).toBe(false); // never synced: it cannot know what it would overwrite
+    await ca.sync(a);
+    await cb.sync(b);
+    await a.saveItem(login('last second'));
+    a.lock();
+    expect(await ca.pushLocal(a)).toBe(true);
+    await b.saveItem(login('B too'));
+    b.lock();
+    expect(await cb.pushLocal(b)).toBe(false);
+    expect(await b.unlock(PW)).toBe(true);
+    await cb.sync(b);
+    expect((await b.listItems()).map((i) => i.title).sort()).toEqual(['B too', 'last second', 'one']);
   });
 
   it('subscribe receives change events', async () => {

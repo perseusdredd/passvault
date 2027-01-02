@@ -343,6 +343,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       store.lock();
       clipboard.flushPending(); // a copied secret waiting for its timed clear goes now
       clearPending();
+      void sync.flush();
       deps.onStateChanged?.();
       return { ok: true };
     },

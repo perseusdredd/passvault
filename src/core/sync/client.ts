@@ -11,13 +11,17 @@ export const MAX_PUSH_CHARS = 16 * 1024 * 1024;
 /** Body of a vault upload; the blob is base64 and ASCII, so its length is its size in bytes. */
 export const pushBody = (blob: AccountBlob): string => JSON.stringify({ blob: JSON.stringify(blob) });
 
+/** chrome.storage hands objects back with their keys sorted, so a plain JSON comparison sees a change where there is none. */
+const canonical = (blob: AccountBlob | null): string => JSON.stringify(blob, (_, v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+
 export interface SyncConfig {
   serverUrl: string;
   accountId: string;
   token: string;
 }
 
-export type PushResult = { version: number } | { conflict: true; version: number };
+export type PushResult = { version: number; etag?: string } | { conflict: true; version: number };
 
 export interface SyncResult {
   /** what happened */
@@ -43,14 +47,15 @@ export class SyncError extends Error {
 
 export class SyncClient {
   private cfg: SyncConfig | null = null;
-  /** last server version we have seen (used as If-Match) */
-  private knownVersion = 0;
+  /** what the server held after the last sync, and the local vault that matched it */
+  private last: { version: number; etag?: string | undefined; local: string } | null = null;
 
   constructor(private readonly fetchFn: FetchFn = (...a) => fetch(...a)) {}
 
   configure(cfg: SyncConfig): void {
-    this.cfg = { ...cfg, serverUrl: cfg.serverUrl.replace(/\/+$/, '') };
-    this.knownVersion = 0;
+    const next = { ...cfg, serverUrl: cfg.serverUrl.replace(/\/+$/, '') };
+    if (next.serverUrl !== this.cfg?.serverUrl || next.accountId !== this.cfg.accountId) this.last = null;
+    this.cfg = next;
   }
 
   static async register(serverUrl: string, fetchFn: FetchFn = (...a) => fetch(...a)): Promise<{ accountId: string; token: string }> {
@@ -74,13 +79,16 @@ export class SyncClient {
     return { Authorization: `Bearer ${this.c().token}` };
   }
 
-  async pull(): Promise<{ blob: AccountBlob; version: number } | null> {
-    const res = await this.fetchFn(this.url('blob'), { headers: this.auth() });
+  pull(): Promise<{ blob: AccountBlob; version: number; etag?: string } | null>;
+  /** 'same': the server still holds what `etag` names */
+  pull(etag: string | undefined): Promise<{ blob: AccountBlob; version: number; etag?: string } | 'same' | null>;
+  async pull(etag?: string): Promise<{ blob: AccountBlob; version: number; etag?: string } | 'same' | null> {
+    const res = await this.fetchFn(this.url('blob'), { headers: { ...this.auth(), ...(etag ? { 'If-None-Match': etag } : {}) } });
     if (res.status === 404) return null;
+    if (etag && res.status === 304) return 'same';
     if (!res.ok) throw new SyncError('pull failed', res.status);
-    const j = (await res.json()) as { blob: string; version: number };
-    this.knownVersion = j.version;
-    return { blob: JSON.parse(j.blob) as AccountBlob, version: j.version };
+    const j = (await res.json()) as { blob: string; version: number; etag?: string };
+    return { ...j, blob: JSON.parse(j.blob) as AccountBlob };
   }
 
   async push(blob: AccountBlob, version: number): Promise<PushResult> {
@@ -96,40 +104,49 @@ export class SyncClient {
       return { conflict: true, version: j.version };
     }
     if (!res.ok) throw new SyncError('push failed', res.status);
-    const j = (await res.json()) as { version: number };
-    this.knownVersion = j.version;
-    return { version: j.version };
+    return (await res.json()) as { version: number; etag?: string };
   }
 
-  /** Pull, merge into the (unlocked) store, push the merged result. Retries once on conflict. */
+  /** Pull, merge into the (unlocked) store, push what the server lacks. Retries once on conflict. */
   async sync(store: VaultStore): Promise<SyncResult> {
-    const remote = await this.pull();
     let merged = false;
-    if (remote) {
-      await store.importBlob(remote.blob);
-      merged = true;
-    }
-    let version = remote?.version ?? 0;
-
-    const local = await store.exportBlob();
-    if (!local) return { action: remote ? 'pulled' : 'noop', version, merged, pushed: false, retried: false };
-
-    let res = await this.push(local, version);
-    let retried = false;
-    if ('conflict' in res) {
-      retried = true;
-      const again = await this.pull();
-      if (again) {
-        await store.importBlob(again.blob);
+    for (const retried of [false, true]) {
+      const before = canonical(await store.exportBlob());
+      const changed = before !== this.last?.local;
+      const remote = await this.pull(this.last?.etag);
+      let ahead = true;
+      if (remote === 'same') ahead = changed;
+      else if (remote) {
+        // a change made here since the last sync always goes up, also one the merge does not look at
+        ahead = (await store.importBlob(remote.blob)) || (this.last !== null && changed);
         merged = true;
       }
-      version = again?.version ?? 0;
-      const merged2 = await store.exportBlob();
-      if (!merged2) return { action: 'pulled', version, merged, pushed: false, retried };
-      res = await this.push(merged2, version);
-      if ('conflict' in res) throw new SyncError('sync conflict persisted after retry', 409);
+      const at = remote === 'same' ? this.last! : { version: remote?.version ?? 0, etag: remote?.etag };
+      const local = await store.exportBlob();
+      if (!local || !ahead) {
+        this.last = { ...at, local: canonical(local) };
+        return { action: merged ? 'pulled' : 'noop', version: at.version, merged, pushed: false, retried };
+      }
+      const res = await this.push(local, at.version);
+      if ('conflict' in res) continue;
+      this.last = { ...res, local: canonical(local) };
+      return { action: merged ? 'merged' : 'pushed', version: res.version, merged, pushed: true, retried };
     }
-    return { action: merged ? 'merged' : 'pushed', version: res.version, merged, pushed: true, retried };
+    throw new SyncError('sync conflict persisted after retry', 409);
+  }
+
+  /**
+   * Upload the local vault without merging first, which also works once it is locked. Only when this client has
+   * synced before; the server refuses it if another device was faster (false: the next sync merges).
+   */
+  async pushLocal(store: VaultStore): Promise<boolean> {
+    const local = this.last && (await store.exportBlob());
+    if (!this.last || !local) return false;
+    if (canonical(local) === this.last.local) return true;
+    const res = await this.push(local, this.last.version);
+    if ('conflict' in res) return false;
+    this.last = { ...res, local: canonical(local) };
+    return true;
   }
 
   /**

@@ -120,7 +120,7 @@ describe('email accounts', () => {
     const ok = await rekey({});
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ version: 1 });
-    expect(await (await blob(a.token)).json()).toEqual({ blob: 'new-vault', version: 1 });
+    expect(await (await blob(a.token)).json()).toMatchObject({ blob: 'new-vault', version: 1 });
     expect((await blob(other.token)).status).toBe(401);
     expect((await login(authKey)).status).toBe(401);
     expect((await login(newKey)).status).toBe(200);

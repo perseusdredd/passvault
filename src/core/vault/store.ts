@@ -1235,8 +1235,9 @@ export class PassVaultStore implements VaultStore {
   /**
    * Merge a remote blob. Items that fail verification are skipped; reasons are
    * available from integrityWarnings(). Merge order: (ver, then updatedAt); copies changed apart are merged (mergeDiverged).
+   * Resolves true when this vault now holds something `remote` lacks.
    */
-  importBlob(remote: AccountBlob): Promise<void> {
+  importBlob(remote: AccountBlob): Promise<boolean> {
     return this.exclusive(async () => {
       const accountKey = this.requireUnlocked();
       const g = this.gen;
@@ -1286,6 +1287,8 @@ export class PassVaultStore implements VaultStore {
 
       // items
       const accepted: Array<{ entry: BlobItem; idx: IndexEntry }> = [];
+      const same = new Set<string>(); // items the remote holds in the version we end up with (or a newer one)
+      let ahead = false;
       for (const r of remote.items) {
         const rvk = remoteKeys.get(r.vaultId);
         if (!rvk) {
@@ -1302,7 +1305,7 @@ export class PassVaultStore implements VaultStore {
           continue;
         }
         const tomb = tombs.get(r.id);
-        if (tomb && tomb.ver >= m.ver) continue; // deleted: do not resurrect
+        if (tomb && tomb.ver >= m.ver) { ahead = true; continue; } // deleted: do not resurrect
         const rUpdated = Math.min(m.updatedAt, now + MAX_SKEW_MS);
         const local = this.index.get(r.id);
         const lit = local && local.dataHash !== m.dataHash ? this.findBlobItem(r.id) : undefined;
@@ -1316,6 +1319,7 @@ export class PassVaultStore implements VaultStore {
             continue;
           }
         }
+        if (!local || local.ver < m.ver || (local.ver === m.ver && local.updatedAt <= m.updatedAt)) same.add(r.id);
         if (local && (local.ver > m.ver || (local.ver === m.ver && local.updatedAt >= rUpdated))) continue;
         const lvk = this.vaultKeys.get(r.vaultId) ?? rvk;
         const idx: IndexEntry = { ...m, updatedAt: rUpdated };
@@ -1364,11 +1368,18 @@ export class PassVaultStore implements VaultStore {
         }
       }
       d.blob.updatedAt = Math.max(blob.updatedAt, Math.min(remote.updatedAt, now + MAX_SKEW_MS));
+      const theirTombs = new Map((Array.isArray(rawTombs) ? rawTombs : []).map((t) => [t?.id, t?.ver]));
+      ahead ||= d.blob.items.some((i) => !same.has(i.id))
+        || [...tombs.values()].some((t) => (theirTombs.get(t.id) ?? -1) < t.ver)
+        || d.blob.vaults.some((v) => !remoteKeys.has(v.meta.id))
+        || (!!d.blob.accountPrivateKey && !remote.accountPrivateKey)
+        || (!!d.blob.aliasApiKey && !remote.aliasApiKey);
       await this.commit(d, g);
       this.warnings = warnings;
-      if (g !== this.gen) return;
+      if (g !== this.gen) return ahead;
       for (const v of newVaults) this.vaultKeys.set(v.meta.id, remoteKeys.get(v.meta.id)!);
       for (const id of gone) this.index.delete(id);
+      return ahead;
     });
   }
 }

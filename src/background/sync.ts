@@ -25,6 +25,7 @@ interface StoredStatus {
 export interface SyncClientLike {
   configure(cfg: SyncConfig): void;
   sync(store: VaultStore): Promise<unknown>;
+  pushLocal?(store: VaultStore): Promise<boolean>;
 }
 
 export interface SyncDeps {
@@ -51,6 +52,8 @@ export interface SyncService {
   forget(): Promise<void>;
   /** debounced sync after a local change (no-op unless enabled && unlocked) */
   schedule(): void;
+  /** the vault was just locked: upload a change that was still waiting for its debounce */
+  flush(): Promise<void>;
   /** (re)create or clear the periodic alarm from settings */
   rearm(): Promise<void>;
   onAlarm(name: string): void;
@@ -90,6 +93,8 @@ export function createSyncService(deps: SyncDeps): SyncService {
   let running: Promise<RpcRes<'sync.now'>> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let version = 0;
+  let dirty = false; // a local change no sync has picked up yet
+  let client: SyncClientLike | null = null; // kept: it remembers what the server already has
 
   const unlocked = () => deps.store.state().state === 'unlocked';
 
@@ -112,13 +117,16 @@ export function createSyncService(deps: SyncDeps): SyncService {
     if (!unlocked()) return { ok: false, error: 'locked' };
     const creds = await loadCreds();
     if (!creds) return { ok: false, error: 'not configured' };
+    dirty = false;
     try {
-      const client = createClient();
+      client ??= createClient();
       client.configure(creds);
       version = ((await client.sync(deps.store)) as { version?: number } | undefined)?.version ?? 0;
       await setStatus({ lastSyncAt: clock(), clearError: true });
       return { ok: true };
     } catch (e) {
+      dirty = true;
+      if (!unlocked()) return { ok: false, error: 'locked' }; // locked half-way: not a sync problem to show
       const msg = errorText(e);
       await setStatus({ lastError: msg });
       return { ok: false, error: msg };
@@ -185,20 +193,40 @@ export function createSyncService(deps: SyncDeps): SyncService {
     },
 
     async forget() {
+      client = null;
       await kv.remove(SYNC_CREDS_KEY);
       await kv.remove(SYNC_STATUS_KEY);
     },
 
     schedule() {
+      dirty = true;
       void (async () => {
         const s = await deps.getSettings();
         if (!s.sync.enabled || !unlocked()) return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           timer = null;
-          void service.now();
+          // a sync that is already on its way may have read the vault before this change
+          void (running ?? Promise.resolve()).catch(() => {}).then(() => service.now());
         }, debounceMs);
       })().catch(() => {});
+    },
+
+    async flush() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await running?.catch(() => {});
+      if (!dirty || !client?.pushLocal || unlocked()) return;
+      try {
+        const creds = await loadCreds();
+        if (!creds || !(await deps.getSettings()).sync.enabled) return;
+        client.configure(creds);
+        if (!(await client.pushLocal(deps.store))) return;
+        dirty = false;
+        await setStatus({ lastSyncAt: clock(), clearError: true });
+      } catch {
+        /* offline: the sync after the next unlock takes it */
+      }
     },
 
     async rearm() {
