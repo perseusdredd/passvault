@@ -27,6 +27,7 @@ export async function waitForTab(host: HTMLElement, locale: 'tr' | 'en'): Promis
   const locks = (navigator as { locks?: Locks }).locks;
   const lost = () => location.reload(); // locks the vault here and shows the notice
   if (await claimTab(locks, false, lost)) return;
+  await Promise.all([import('@/lib/theme.css'), import('@/popup/styles.css')]); // the app that brings them is not loaded yet
   await new Promise<void>((resolve) => {
     const box = document.createElement('main');
     box.className = 'screen center';

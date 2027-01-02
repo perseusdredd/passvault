@@ -18,7 +18,7 @@ export function scoreBand(score: number): WatchtowerBand {
 
 export function scoreColor(score: number): string {
   const b = scoreBand(score);
-  return b === 'good' ? '#1b8a4b' : b === 'fair' ? '#d98a00' : '#c62828';
+  return b === 'good' ? '#1b8a4b' : b === 'fair' ? '#b87400' : '#c62828';
 }
 
 export interface WatchtowerRow {
