@@ -467,9 +467,9 @@ export function createApi() {
     },
     'ui.importUnlock': async ({ password }: { password: string }) => importResult(await parseEncryptedImport(lockedImport ?? '', password)),
     'ui.importConfirm': async () => {
-      const { imported, skipped } = await send('items.import', { items: pendingImport ?? [] });
+      const { imported, skipped, filesLeft } = await send('items.import', { items: pendingImport ?? [] });
       pendingImport = null;
-      return { text: `${imported} ${tr('imported')}${skipped ? ` · ${skipped} ${tr('importSkipped')}` : ''}` };
+      return { text: `${imported} ${tr('imported')}${skipped ? ` · ${skipped} ${tr('importSkipped')}` : ''}${filesLeft ? ` · ${tr('syncFullLeft')}: ${filesLeft.join(', ')}` : ''}` };
     },
     'ui.importCancel': async () => { pendingImport = null; lockedImport = null; return {}; },
     'ui.export': async ({ format, password }: { format: 'json' | 'csv' | 'encrypted'; password?: string }) => {

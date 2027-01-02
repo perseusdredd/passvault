@@ -14,14 +14,15 @@ export function AliasSection({ locale, provider, onProvider }: {
   onProvider: (p: Provider) => void;
 }) {
   const L = (k: StringKey) => label(locale, k);
-  const [configured, setConfigured] = useState(false);
+  const [status, setStatus] = useState<{ configured: boolean; keyFor?: string } | null>(null);
+  const configured = status?.keyFor ? status.keyFor === provider : !!status?.configured;
   const [unlocked, setUnlocked] = useState(true);
   const [key, setKey] = useState('');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   const refresh = async () => {
     const [st, vs] = await Promise.all([rpc('alias.status', {}).catch(() => null), rpc('vault.state', {}).catch(() => null)]);
-    setConfigured(!!st?.configured);
+    setStatus(st);
     setUnlocked(vs?.state === 'unlocked');
   };
   useEffect(() => { void refresh(); }, []);

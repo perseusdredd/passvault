@@ -1,4 +1,5 @@
 import type { VaultItem } from '@core/models/item';
+import { itemOtp } from '@core/vault/store';
 import { serialize } from './csv';
 
 type F = VaultItem['sections'][number]['fields'][number];
@@ -13,9 +14,10 @@ function findField(item: VaultItem, label: string): F | undefined {
 /** Notes plus every field the CSV columns do not hold, as 'Label: value' lines, so nothing is dropped. */
 function csvNotes(item: VaultItem, used: ReadonlyArray<F | undefined>): string {
   const extra = item.type === 'login' || item.type === 'password' ? [] : [`Type: ${item.type}`];
+  const otp = itemOtp(item);
   for (const s of item.sections) {
     for (const f of s.fields) {
-      if (used.includes(f) || !f.value.trim() || f.value === item.totp) continue; // importers keep the TOTP as a field too
+      if (used.includes(f) || !f.value.trim() || f.value === otp) continue; // importers keep the TOTP as a field too
       extra.push(`${s.title ? `${s.title} / ` : ''}${f.label || 'Field'}: ${f.value}`);
     }
   }
@@ -35,7 +37,7 @@ export function exportCsv(items: VaultItem[]): string {
       pass?.value ?? '',
       it.title,
       csvNotes(it, [user, pass]),
-      it.totp ?? '',
+      itemOtp(it) ?? '',
     ]);
   }
   return serialize(rows);

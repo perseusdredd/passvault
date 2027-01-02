@@ -122,6 +122,9 @@ describe('exporters', () => {
       { id: 's2', title: 'Extra', fields: [{ id: 'q', label: 'Security question', kind: 'text', value: 'Pet?' }] },
     ] } as unknown as VaultItem;
     const plain = { ...base, type: 'login', title: 'Plain', uris: [], notes: 'n', sections: [{ id: 'main', fields: [{ id: 'username', label: 'Username', kind: 'text', value: 'u' }] }] } as unknown as VaultItem;
+    const otpField = { ...plain, totp: undefined, sections: [{ id: 's', fields: [{ id: 'o', label: 'One-time password', kind: 'otp' as const, value: 'GEZDGNBV' }] }] } as unknown as typeof plain;
+    expect(parse(exportCsv([otpField]))[1]?.at(-1)).toBe('GEZDGNBV');
+    expect(exportCsv([otpField])).not.toContain('One-time password');
     const rows = parse(exportCsv([card, login, plain]));
     expect(rows[1]![4]).toBe('main card\nType: creditCard\nCardholder name: Duru\nCard number: 4111 1111 1111 4242\nSecurity code: 987');
     expect(rows[1]![1]).toBe('');

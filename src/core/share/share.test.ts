@@ -76,6 +76,24 @@ describe('ShareStore', () => {
   });
 });
 
+describe('share viewer page', () => {
+  const view = async (hash: string) => {
+    const asked: string[] = [];
+    const el = { textContent: '', appendChild: () => {} };
+    const script = /<script>([\s\S]*)<\/script>/.exec(SHARE_VIEWER_HTML)![1]!;
+    new Function('document', 'location', 'fetch', script)({ getElementById: () => el, createElement: () => ({}) }, { pathname: '/share/tok', hash }, async (u: string) => { asked.push(u); return new Response('{}', { status: 404 }); });
+    await new Promise((r) => setTimeout(r, 20));
+    return { asked, text: el.textContent };
+  };
+  it('a link that lost its end is not used up', async () => {
+    const { keyB64 } = await encryptShare({ title: 'T', fields: [] });
+    expect((await view(`#${keyB64}`)).asked).toHaveLength(1);
+    const cut = await view(`#${keyB64.slice(0, -1)}`);
+    expect(cut.asked).toEqual([]);
+    expect(cut.text).toContain('incomplete');
+  });
+});
+
 describe('share server', () => {
   it('POST then GET burns on second GET; viewer served', async () => {
     const srv: StartedServer = await startServer(0);

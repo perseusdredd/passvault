@@ -73,7 +73,7 @@ export interface RpcMap {
   'tags.rename':        { req: { from: string; to: string };     res: { ok: boolean; changed: number; error?: string } };
   'tags.delete':        { req: { tag: string };                  res: { ok: boolean; changed: number } };
   // --- import ---
-  'items.import':       { req: { items: VaultItem[] };           res: { imported: number; skipped: number } };
+  'items.import':       { req: { items: VaultItem[] };           res: { imported: number; skipped: number; /** "item: file" left out to stay under the sync limit */ filesLeft?: string[] } };
   // --- sync (device-bound creds live in chrome.storage.local, never synced/logged) ---
   'sync.status':        { req: {};                               res: { enabled: boolean; configured: boolean; lastSyncAt?: number; lastError?: string } };
   'sync.register':      { req: { serverUrl: string };            res: { ok: boolean; accountId?: string; token?: string; error?: string } };
@@ -121,7 +121,7 @@ export interface RpcMap {
   // merge one duplicate group: newest item keeps its values and absorbs the rest, which go to trash
   'watchtower.merge':   { req: { ids: string[] };                res: { ok: boolean; id?: string; error?: string } };
   // --- email alias (SimpleLogin / addy.io); the API key is write-only over RPC and sealed in the vault ---
-  'alias.status':       { req: {};                               res: { configured: boolean; ready: boolean } };
+  'alias.status':       { req: {};                               res: { configured: boolean; ready: boolean; /** the provider the saved key belongs to */ keyFor?: string } };
   'alias.setKey':       { req: { apiKey: string };               res: { ok: boolean; error?: string } };
   'alias.generate':     { req: { hostname?: string };            res: { ok: boolean; alias?: string; error?: string } };
   // --- emergency kit: retrieve the Secret Key + account id for a recovery document (unlocked only) ---

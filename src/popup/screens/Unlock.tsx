@@ -40,6 +40,7 @@ export function Unlock({ onUnlocked }: { onUnlocked: () => void }) {
       if (master) {
         const r = await call('vault.unlock', { masterPassword: master });
         if (r.ok && r.data.ok) { noteFailed(r.data.failed); onUnlocked(); return; }
+        setError(r.ok ? unlockErrorText(r.data.error, tr) : r.error);
       }
     } catch { /* fall back to password */ }
     setBusy(false);

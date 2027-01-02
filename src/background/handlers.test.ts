@@ -1,6 +1,7 @@
 import { loginField } from '@core/models/login';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cryptoEngine } from '@core/crypto/engine';
+import { MAX_PUSH_CHARS, pushBody } from '@core/sync/client';
 import { MemStorage } from '@core/vault/memStorage';
 import { PassVaultStore } from '@core/vault/store';
 import type { VaultItem } from '@core/models/item';
@@ -9,6 +10,7 @@ import type { RpcMethod, RpcReq, SenderContext } from '@/lib/rpc';
 import type { ConsentRequest, ConsentResult } from '@/lib/consent';
 import { cancelConsent, requestConsent } from './consent';
 import { createHandlers } from './handlers';
+import type { SyncService } from './sync';
 import { CONTENT_ALLOWED, classifySender, dispatch, isRpcError } from './router';
 
 const fastKdf = () => ({ ...cryptoEngine.newKdfParams(), algo: 'pbkdf2' as const, iterations: 1000 });
@@ -326,6 +328,22 @@ describe('background handlers via dispatch', () => {
       const changed = { ...item(), title: 'Existing', sections: [{ id: 's', fields: [{ id: 'p', label: 'Password', kind: 'password' as const, value: 'changed' }] }] };
       expect((await call('items.import', { items: [changed] })).imported).toBe(1);
     });
+    it('of an archived and a live copy in one file, the live one is kept', async () => {
+      const { call } = ctx;
+      await call('vault.create', { masterPassword: 'm' });
+      expect(await call('items.import', { items: [{ ...item(), archived: true }, { ...item(), archived: false }] })).toEqual({ imported: 1, skipped: 1 });
+      expect((await ctx.store.getItem((await ctx.store.listItems())[0]!.id))!.archived).toBe(false);
+    });
+    it('files over the sync limit stay out, their items come in; without sync everything does', async () => {
+      const { call } = ctx;
+      await call('vault.create', { masterPassword: 'm' });
+      const big = (n: number) => ({ ...item(), title: `Scan ${n}`, attachments: [{ id: `f${n}`, name: 'scan.pdf', mime: 'application/pdf', size: 3_300_000, dataB64: 'A'.repeat(4_400_000), createdAt: 1 }] });
+      await (globalThis as any).chrome.storage.local.set({ 'pv:sync': { serverUrl: 'http://localhost:1', accountId: 'a', token: 't' } });
+      expect(await call('items.import', { items: [big(1), big(2), big(3)] })).toEqual({ imported: 3, skipped: 0, filesLeft: ['Scan 3: scan.pdf'] });
+      expect(pushBody((await ctx.store.exportBlob())!).length).toBeLessThan(MAX_PUSH_CHARS); // it still syncs
+      await (globalThis as any).chrome.storage.local.remove('pv:sync');
+      expect(await call('items.import', { items: [big(4)] })).toEqual({ imported: 1, skipped: 0 });
+    });
   });
 
   describe('import/save trust (M8)', () => {
@@ -502,6 +520,9 @@ describe('password change + attachments via dispatch', () => {
   });
 });
 
+/** sync switched on and working, without a vault server behind it */
+const syncs = { now: async () => ({ ok: true }), schedule: () => {} } as unknown as SyncService;
+
 describe('account-to-account sharing handlers', () => {
   function fakeServer() {
     const pub = new Map<string, string>();
@@ -540,10 +561,10 @@ describe('account-to-account sharing handlers', () => {
     return { fetchFn, pub, inbox };
   }
 
-  async function party(id: string, fetchFn: typeof fetch) {
+  async function party(id: string, fetchFn: typeof fetch, extra: Record<string, unknown> = { sync: syncs }) {
     const store = new PassVaultStore(new MemStorage(), { newKdf: fastKdf });
     await store.init();
-    const handlers = createHandlers({ store, fetchFn });
+    const handlers = createHandlers({ store, fetchFn, ...extra });
     const call = async <M extends RpcMethod>(method: M, payload: RpcReq<M>): Promise<any> => {
       await (globalThis as any).chrome.storage.local.set({
         'pv:sync': { serverUrl: 'http://srv.test/', accountId: id, token: 'tok-' + id },
@@ -551,6 +572,7 @@ describe('account-to-account sharing handlers', () => {
       return dispatch(handlers, { __passvault: true, method, payload }, { kind: 'extension' });
     };
     await call('vault.create', { masterPassword: 'm-' + id });
+    await call('settings.set', { patch: { sync: { enabled: true, pollSeconds: 60 } } });
     return { store, handlers, call };
   }
 
@@ -579,14 +601,25 @@ describe('account-to-account sharing handlers', () => {
       return new Response('{}', { status: 404 });
     }) as unknown as typeof fetch;
     vi.stubGlobal('fetch', fetchFn);
-    const a = await party('A', fetchFn);
-    await a.call('settings.set', { patch: { sync: { enabled: true, serverUrl: 'http://localhost:1', pollSeconds: 60 } } });
+    const a = await party('A', fetchFn, {});
     const r = await a.call('account.ensureKeypair', { ifChanged: true });
     vi.unstubAllGlobals();
     expect(r.ok).toBe(true);
     expect(order[0]).toBe('upload');
     expect(order.at(-1)).toBe('publish');
     expect(uploaded).toContain(r.publicKey);
+  });
+
+  it('no key is published while sync is off or failing: the account may already have another one', async () => {
+    const srv = fakeServer();
+    srv.pub.set('A', 'the key of another device');
+    let works = false;
+    const a = await party('A', srv.fetchFn, { sync: { ...syncs, now: async () => ({ ok: works }) } });
+    for (const payload of [{}, { ifChanged: true }]) expect((await a.call('account.ensureKeypair', payload)).error).toBe('network');
+    works = true;
+    await a.call('settings.set', { patch: { sync: { enabled: false, pollSeconds: 60 } } });
+    expect((await a.call('account.ensureKeypair', {})).error).toBe('sync-off');
+    expect([srv.pub.get('A'), await a.store.getAccountPublicKey()]).toEqual(['the key of another device', null]);
   });
 
   it('share to account -> inbox -> accept adds the item and deletes the record', async () => {
@@ -693,7 +726,7 @@ describe('wave-10 hardening (M1, H-A3, M4, M5, L3, L4)', () => {
     const store = new PassVaultStore(new MemStorage(), { newKdf: fastKdf });
     await store.init();
     const t = okThrottle();
-    const handlers = createHandlers({ store, fetchFn, throttle: t.throttle, ...extra });
+    const handlers = createHandlers({ store, fetchFn, throttle: t.throttle, sync: syncs, ...extra });
     const call = async <M extends RpcMethod>(method: M, payload: RpcReq<M>): Promise<any> => {
       await (globalThis as any).chrome.storage.local.set({
         'pv:sync': { serverUrl: 'http://srv.test/', accountId: id, token: 'tok-' + id },
@@ -701,6 +734,7 @@ describe('wave-10 hardening (M1, H-A3, M4, M5, L3, L4)', () => {
       return dispatch(handlers, { __passvault: true, method, payload }, { kind: 'extension' });
     };
     await call('vault.create', { masterPassword: 'm-' + id });
+    await call('settings.set', { patch: { sync: { enabled: true, pollSeconds: 60 } } });
     return { store, call, t };
   }
 
@@ -1211,6 +1245,22 @@ describe('save / update password prompt RPCs', () => {
 });
 
 describe('alias RPCs', () => {
+  it('a key is only used with the provider it was saved for', async () => {
+    installFakeChrome();
+    const store = new PassVaultStore(new MemStorage(), { newKdf: fastKdf });
+    await store.init();
+    const asked: string[] = [];
+    const handlers = createHandlers({ store, fetchFn: (async (u: string) => { asked.push(u); return new Response('{}', { status: 500 }); }) as unknown as typeof fetch });
+    const call = (method: RpcMethod, payload: unknown): Promise<any> => dispatch(handlers, { __passvault: true, method, payload } as never, { kind: 'extension' });
+    await call('vault.create', { masterPassword: 'pw-123456' });
+    await store.setAliasApiKey('OLD-KEY'); // as earlier versions stored it
+    await call('settings.set', { patch: { aliasProvider: 'simplelogin' } });
+    expect(await call('alias.status', {})).toEqual({ configured: true, ready: true, keyFor: 'simplelogin' });
+    await call('settings.set', { patch: { aliasProvider: 'addy' } });
+    expect(await call('alias.status', {})).toMatchObject({ configured: false, ready: false });
+    expect((await call('alias.generate', {})).error).toBe('not-configured');
+    expect(asked).toEqual([]);
+  });
   it('stores the key sealed, generates via injected fetch, gates content senders', async () => {
     installFakeChrome();
     const store = new PassVaultStore(new MemStorage(), { newKdf: fastKdf });

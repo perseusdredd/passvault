@@ -102,6 +102,16 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       ...(deps.registerAccount ? { registerAccount: deps.registerAccount } : {}),
     });
 
+  /** The alias API key and whose it is ("provider\nkey"; older ones are only the key and become the current provider's). */
+  const aliasKey = async () => {
+    const [raw, { aliasProvider: provider }] = [await store.getAliasApiKey(), await settingsIo.load()];
+    if (!raw) return { saved: null, provider };
+    const cut = raw.indexOf('\n');
+    if (cut >= 0) return { saved: { provider: raw.slice(0, cut), key: raw.slice(cut + 1) }, provider };
+    if (provider !== 'none') await store.setAliasApiKey(`${provider}\n${raw}`);
+    return { saved: { provider: provider === 'none' ? null : provider, key: raw }, provider };
+  };
+
   const doFetch: typeof fetch = (...a) => (deps.fetchFn ?? fetch)(...a);
   const te = new TextEncoder();
   const td = new TextDecoder();
@@ -539,16 +549,16 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         if (store.state().state !== 'unlocked') return { ok: false, error: 'locked' };
         const c = await syncCreds();
         if (!c) return { ok: false, error: 'no-server' };
-        let { publicKeyB64 } = await store.ensureAccountKeyPair();
         const known = (await chrome.storage.local.get(KEY_PUBLISHED))[KEY_PUBLISHED];
-        if (known !== `${c.accountId} ${publicKeyB64}` && (await settingsIo.load()).sync.enabled) {
-          // another device may have uploaded a key already, and nobody may seal to ours before it is stored there.
-          // Twice: the first call can join a sync that had read the vault before the key was made.
-          await sync.now();
-          const r = await sync.now();
-          if (!r.ok && ifChanged) return { ok: false, error: 'network' };
-          ({ publicKeyB64 } = await store.ensureAccountKeyPair());
+        if (known !== `${c.accountId} ${await store.getAccountPublicKey()}`) {
+          // Another device may have uploaded a key already, and nobody may seal to ours before it is stored there:
+          // without a sync before and after making it, this device publishes nothing.
+          if (!(await settingsIo.load()).sync.enabled) return { ok: false, error: 'sync-off' };
+          if (!(await sync.now()).ok) return { ok: false, error: 'network' };
+          await store.ensureAccountKeyPair();
+          if (!(await sync.now()).ok) return { ok: false, error: 'network' };
         }
+        const { publicKeyB64 } = await store.ensureAccountKeyPair();
         const published = `${c.accountId} ${publicKeyB64}`;
         if (ifChanged && known === published) return { ok: true, publicKey: publicKeyB64 };
         try {
@@ -1093,18 +1103,30 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       }
       let skipped = 0;
       const fresh: VaultItem[] = [];
-      for (const raw of items) {
+      // a vault over the server's limit would stop syncing altogether: files that do not fit stay out
+      const filesLeft: string[] = [];
+      let room = (await syncCreds()) ? MAX_PUSH_CHARS - pushBody((await store.exportBlob())!).length : Infinity;
+      // of two identical copies in the file, the one in use counts, not the archived or deleted one
+      const hidden = (i: VaultItem) => Number(!!i.archived || !!i.trashed);
+      for (let raw of [...items].sort((a, b) => hidden(a) - hidden(b))) {
         const key = contentKey(raw);
         if (seen.has(key)) { skipped++; continue; }
         seen.add(key);
         // M8: fresh id; drop caller-supplied history and timestamps.
+        const files = raw.attachments ?? [];
+        const sealedSize = (i: VaultItem) => (JSON.stringify(i).length * 4) / 3 + 1000; // sealed: base64 again, plus keys and list entry
+        if (files.length && sealedSize(raw) > room) {
+          filesLeft.push(...files.map((a) => `${raw.title}: ${a.name}`));
+          raw = { ...raw, attachments: [] };
+        }
+        room -= sealedSize(raw);
         const { history: _h, createdAt: _c, updatedAt: _u, ...rest } = raw;
         const ts = Date.now();
         fresh.push({ ...rest, tags: parseTags(raw.tags), id: crypto.randomUUID(), vaultId, createdAt: ts, updatedAt: ts });
       }
       const imported = (await store.saveItems(fresh)).length; // one storage write for the whole file
       if (imported) sync.schedule();
-      return { imported, skipped };
+      return { imported, skipped, ...(filesLeft.length ? { filesLeft } : {}) };
     },
 
     'account.info': async () => ({ ...(await account.info()), accountId: (await syncCreds())?.accountId ?? null }),
@@ -1158,22 +1180,25 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
 
     'alias.status': async () => {
       if (store.state().state !== 'unlocked') return { configured: false, ready: false };
-      const configured = (await store.getAliasApiKey()) !== null;
-      return { configured, ready: configured && (await settingsIo.load()).aliasProvider !== 'none' };
+      const { saved, provider } = await aliasKey();
+      const configured = !!saved && (saved.provider === null || saved.provider === provider);
+      return { configured, ready: configured && provider !== 'none', ...(saved?.provider ? { keyFor: saved.provider } : {}) };
     },
 
     'alias.setKey': async ({ apiKey }) => {
       if (store.state().state !== 'unlocked') return { ok: false, error: 'locked' };
       if (typeof apiKey !== 'string' || apiKey.length > 512 || /\s/.test(apiKey.trim())) return { ok: false, error: 'invalid' };
-      await store.setAliasApiKey(apiKey.trim() || null);
+      const { aliasProvider } = await settingsIo.load();
+      await store.setAliasApiKey(apiKey.trim() ? (aliasProvider === 'none' ? '' : `${aliasProvider}\n`) + apiKey.trim() : null);
       return { ok: true };
     },
 
     'alias.generate': async ({ hostname }) => {
       if (store.state().state !== 'unlocked') return { ok: false, error: 'locked' };
-      const { aliasProvider } = await settingsIo.load();
-      const key = await store.getAliasApiKey();
-      if ((aliasProvider !== 'simplelogin' && aliasProvider !== 'addy') || !key) return { ok: false, error: 'not-configured' };
+      const { saved, provider: aliasProvider } = await aliasKey();
+      // one company's key is never sent to the other
+      if ((aliasProvider !== 'simplelogin' && aliasProvider !== 'addy') || saved?.provider !== aliasProvider) return { ok: false, error: 'not-configured' };
+      const { key } = saved;
       const host = typeof hostname === 'string' && /^[a-z0-9.-]{1,253}$/i.test(hostname) ? hostname : undefined;
       try {
         return { ok: true, alias: await generateAlias(aliasProvider, key, host, doFetch as unknown as AliasFetchFn) };

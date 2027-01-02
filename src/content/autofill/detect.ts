@@ -339,7 +339,7 @@ function buildForm(container: Element, inputs: HTMLInputElement[]): DetectedForm
   const username = pick('username') ?? email;
   if (!password && !newPassword.length && !otp && !username) return null;
 
-  const submit = findSubmit(container, roles.map((x) => x.i));
+  const submit = findSubmit(container, roles.map((x) => x.i).filter((i) => i.type !== 'checkbox' && i.type !== 'radio')); // "remember me" may follow the button
   const kind = classifyFormKind(
     roles.map((x) => x.role),
     {
@@ -358,7 +358,7 @@ export function isSignInButton(b: HTMLElement): boolean {
 }
 const saysSignIn = (b: HTMLElement): boolean => {
   const text = norm(`${b.textContent ?? ''} ${(b as HTMLButtonElement).value ?? ''} ${b.getAttribute('aria-label') ?? ''}`);
-  return SIGN_IN_TEXT.test(text) && !/\b(with|ile)\b/.test(text); // "Continue with Google" is another way in
+  return SIGN_IN_TEXT.test(text) && !/\b(with|ile|guest|misafir|another|other)\b|ba[sş]ka/.test(text); // "Continue with Google" is another way in
 };
 /** untyped buttons in a sign-in form that do something else: the eye, another way in, a lost password */
 const OTHER_BUTTON = /\b(with|ile|show|hide|eye|g[oö]ster|gizle|forgot|unuttum)\b/;
@@ -377,7 +377,7 @@ export function findSubmit(container: Element, inputs: HTMLInputElement[]): HTML
   const after = last ? buttons.filter((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
   const marked = (b: HTMLElement) => !!(b as HTMLButtonElement).form && b.getAttribute('type')?.toLowerCase() === 'submit';
   const submits = (b: HTMLElement) => !!(b as HTMLButtonElement).form && (b as HTMLButtonElement).type === 'submit';
-  return after.find(marked) ?? after.find((b) => submits(b) && saysSignIn(b)) ?? buttons.find(marked)
+  return after.find(marked) ?? after.find(saysSignIn) ?? buttons.find(marked)
     ?? after.find((b) => submits(b) && /\p{L}{2}/u.test(b.textContent ?? '') && !OTHER_BUTTON.test(norm(b.textContent ?? '')))
-    ?? after.find(saysSignIn) ?? after.find(submits) ?? after[0] ?? buttons[0] ?? null;
+    ?? after.find(submits) ?? after[0] ?? buttons[0] ?? null;
 }

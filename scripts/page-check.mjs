@@ -45,6 +45,9 @@ const PAGES = {
   '/popup': `<div id=d>${LOGIN}</div><script>document.addEventListener("pointerdown",(e)=>{if(!d.contains(e.target))d.remove()})</script>`,
   '/eye2': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button onclick="p.type=`text`;return false">eye</button><button type=submit>Sign in</button></form>',
   '/verify': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button>Verify</button><button type=button onclick="window.eye=1">Sign in another way</button></form>',
+  '/signup': '<form onsubmit="window.eye=1;return false"><input name=username id=u><input type=password id=p><button type=button onclick="window.sent=[u.value,p.value]">Giriş Yap</button><button>Kayıt Ol</button></form>',
+  '/onebig': '<form onsubmit="window.eye=1;return false"><input name=q><input type=submit value=Ara><input name=username id=u><input type=password id=p><button type=button onclick="window.sent=[u.value,p.value]">Giriş Yap</button></form>',
+  '/remember': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button type=submit>Giriş Yap</button><label><input type=checkbox name=remember>Beni hatırla</label><button type=submit onclick="window.eye=1;return false">Üye Ol</button></form>',
   '/zoom8': `<style>html{zoom:.8}</style>${LOGIN}`,
   '/google': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><button onclick="window.eye=1;return false">Continue with Google</button><input name=username id=u><input type=password id=p><button>Sign in</button></form>',
   '/dialogshadow': `<dialog id=d><div id=h></div></dialog><script>h.attachShadow({mode:"open"}).innerHTML=\`${LOGIN}\`;d.showModal()</script>`,
@@ -276,7 +279,7 @@ const checks = {
   },
   'submit after autofill presses the right button': async (t) => {
     await rpc('settings.set', { patch: { autofillSubmit: true } });
-    for (const path of ['eye', 'loose', 'eye2', 'google', 'verify']) {
+    for (const path of ['eye', 'loose', 'eye2', 'google', 'verify', 'signup', 'onebig', 'remember']) {
       const p = await open(`${site}/${path}`);
       await p.click('#u');
       await p.pickRow('#u');

@@ -64,8 +64,8 @@ export function ImportExportSection({ locale }: { locale: Settings['locale'] }) 
     if (!pending || busy) return;
     setBusy(true);
     try {
-      const { imported, skipped } = await rpc('items.import', { items: pending.items });
-      setMsg({ kind: 'ok', msg: `${imported} ${L('imported')}${skipped ? ` · ${skipped} ${L('importSkipped')}` : ''}` });
+      const { imported, skipped, filesLeft } = await rpc('items.import', { items: pending.items });
+      setMsg({ kind: 'ok', msg: `${imported} ${L('imported')}${skipped ? ` · ${skipped} ${L('importSkipped')}` : ''}${filesLeft ? ` · ${L('syncFullLeft')}: ${filesLeft.join(', ')}` : ''}` });
       setPending(null);
     } catch (e) {
       setMsg({ kind: 'error', msg: `${L('importFail')} ${errorMessage(e, locale)}` });

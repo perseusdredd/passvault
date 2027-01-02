@@ -127,6 +127,7 @@ export function createAccount(deps: Deps) {
         const remote = await client.pull();
         if (!remote) return { ok: false, error: 'empty-account' };
         if (!(await deps.store.adopt(remote.blob, sk, masterPassword))) return { ok: false, error: 'wrong-credentials' };
+        await chrome.storage.local.remove('pv:quick'); // sealed with the replaced vault's password
         const u = await deps.unlock(masterPassword);
         if (!u.ok) return { ok: false, error: 'wrong-credentials' };
         await deps.sync.link(url, accountId, token);

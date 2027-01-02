@@ -37,12 +37,15 @@ function row(label,value){
     var m=/^\/share\/([^\/]+)\/?$/.exec(location.pathname);
     var key=location.hash.slice(1);
     if(!m||!key){fail('This link is invalid.');return;}
+    // the first request destroys the item on the server: a link that lost its end must not use it up
+    var raw=unb64u(key);
+    if(raw.length!==32){fail('This link is incomplete. Copy the whole link and open it again.');return;}
     var r=await fetch('/v1/shares/'+encodeURIComponent(m[1]),{cache:'no-store',referrerPolicy:'no-referrer'});
     if(r.status===404){fail('This link has been viewed or has expired.');return;}
     if(!r.ok){fail('Could not load this link.');return;}
     var env=JSON.parse(new TextDecoder().decode(unb64u((await r.json()).envelope)));
     if(env.v!==1)throw new Error('v');
-    var k=await crypto.subtle.importKey('raw',unb64u(key),'AES-GCM',false,['decrypt']);
+    var k=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
     var pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64u(env.iv)},k,unb64u(env.ct));
     var p=JSON.parse(new TextDecoder().decode(pt));
     try{history.replaceState(null,'',location.pathname);}catch(e){}
