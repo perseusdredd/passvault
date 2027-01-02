@@ -7,6 +7,9 @@ import type { VaultItem, ItemMeta, Vault } from '@core/models/item';
 import type { Settings } from '@core/models/settings';
 import type { WatchtowerReport } from '@core/watchtower';
 
+/** BroadcastChannel: another device's changes were just merged in, open lists reload */
+export const SYNCED_CHANNEL = 'pv:synced';
+
 export type LockState = 'uninitialized' | 'locked' | 'unlocked';
 
 /** One stored passkey as the manager screen sees it. */

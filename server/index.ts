@@ -527,7 +527,9 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
       if (!set) listeners.set(id, (set = new Set()));
       const mine = set;
       mine.add(res);
-      req.on('close', () => mine.delete(res));
+      // finds out about phones that vanished, and keeps proxies from cutting a quiet stream
+      const beat = setInterval(() => res.write(': beat\n\n'), 45_000).unref();
+      req.on('close', () => { clearInterval(beat); mine.delete(res); });
       return;
     }
 

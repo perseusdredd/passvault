@@ -7,7 +7,7 @@ import { SyncClient, SyncError } from '@core/sync';
 import type { SyncConfig } from '@core/sync';
 import type { VaultStore } from '@core/vault/types';
 import type { Settings } from '@core/models/settings';
-import type { RpcRes } from '@/lib/rpc';
+import { SYNCED_CHANNEL, type RpcRes } from '@/lib/rpc';
 import { chromeKv, type Kv } from './kv';
 
 export const SYNC_ALARM = 'passvault-sync';
@@ -26,6 +26,7 @@ export interface SyncClientLike {
   configure(cfg: SyncConfig): void;
   sync(store: VaultStore): Promise<unknown>;
   pushLocal?(store: VaultStore): Promise<boolean>;
+  subscribe?(onChange: (version: number) => void, onEnd: () => void): () => void;
 }
 
 export interface SyncDeps {
@@ -96,6 +97,8 @@ export function createSyncService(deps: SyncDeps): SyncService {
   let dirty = false; // a local change no sync has picked up yet
   let client: SyncClientLike | null = null; // kept: it remembers what the server already has
 
+  let unsubscribe: (() => void) | null = null;
+
   const unlocked = () => deps.store.state().state === 'unlocked';
 
   const loadCreds = async (): Promise<SyncCreds | null> => {
@@ -113,6 +116,24 @@ export function createSyncService(deps: SyncDeps): SyncService {
     await kv.set(SYNC_STATUS_KEY, next);
   };
 
+  const stopListening = () => {
+    unsubscribe?.();
+    unsubscribe = null;
+  };
+
+  /** The server says when another device uploaded. A lost stream is opened again by the next periodic sync. */
+  const listen = () => {
+    if (unsubscribe || !client?.subscribe) return;
+    const stop = client.subscribe((v) => {
+      // our own upload is announced too, before its answer arrives: look again once the running sync is done
+      void (running ?? Promise.resolve()).catch(() => {}).then(() => {
+        if (!unlocked()) stopListening();
+        else if (v > version) return service.now();
+      });
+    }, () => { if (unsubscribe === stop) unsubscribe = null; });
+    unsubscribe = stop;
+  };
+
   async function runSync(): Promise<RpcRes<'sync.now'>> {
     if (!unlocked()) return { ok: false, error: 'locked' };
     const creds = await loadCreds();
@@ -121,8 +142,15 @@ export function createSyncService(deps: SyncDeps): SyncService {
     try {
       client ??= createClient();
       client.configure(creds);
-      version = ((await client.sync(deps.store)) as { version?: number } | undefined)?.version ?? 0;
+      const r = (await client.sync(deps.store)) as { version?: number; merged?: boolean } | undefined;
+      version = r?.version ?? 0;
+      if (r?.merged) {
+        const ch = new BroadcastChannel(SYNCED_CHANNEL);
+        ch.postMessage(version);
+        ch.close();
+      }
       await setStatus({ lastSyncAt: clock(), clearError: true });
+      if (unlocked() && (await deps.getSettings()).sync.enabled) listen();
       return { ok: true };
     } catch (e) {
       dirty = true;
@@ -152,6 +180,7 @@ export function createSyncService(deps: SyncDeps): SyncService {
       try {
         const { accountId, token } = await registerAccount(url);
         await kv.set(SYNC_CREDS_KEY, { serverUrl: url, accountId, token } satisfies SyncCreds);
+        stopListening();
         await setStatus({ clearError: true });
         await deps.patchSync({ enabled: true, serverUrl: url });
         return { ok: true, accountId, token };
@@ -170,6 +199,7 @@ export function createSyncService(deps: SyncDeps): SyncService {
         return { ok: false, error: 'invalid credentials' };
       }
       await kv.set(SYNC_CREDS_KEY, { serverUrl: url, accountId, token } satisfies SyncCreds);
+      stopListening(); // it may belong to another account
       await setStatus({ clearError: true });
       await deps.patchSync({ enabled: true, serverUrl: url });
       return { ok: true };
@@ -189,10 +219,12 @@ export function createSyncService(deps: SyncDeps): SyncService {
     async disable() {
       if (timer) clearTimeout(timer);
       timer = null;
+      stopListening();
       await deps.patchSync({ enabled: false });
     },
 
     async forget() {
+      stopListening();
       client = null;
       await kv.remove(SYNC_CREDS_KEY);
       await kv.remove(SYNC_STATUS_KEY);
@@ -216,6 +248,7 @@ export function createSyncService(deps: SyncDeps): SyncService {
       if (timer) clearTimeout(timer);
       timer = null;
       await running?.catch(() => {});
+      if (!unlocked()) stopListening();
       if (!dirty || !client?.pushLocal || unlocked()) return;
       try {
         const creds = await loadCreds();

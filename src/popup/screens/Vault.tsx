@@ -1,3 +1,4 @@
+import { SYNCED_CHANNEL } from '@/lib/rpc';
 import { currentRuntime } from '@/lib/runtime';
 import { Archive, FileText, Fingerprint, Settings, Inbox, Keyboard, KeyRound, KeySquare, Lock, Plus, RefreshCw, ShieldCheck, Star, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -125,6 +126,12 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
       if (st?.configured && st.enabled) await syncNow();
     })();
   }, [readSync, syncNow]);
+  // the window is open while a background sync brings another device's changes
+  useEffect(() => {
+    const ch = new BroadcastChannel(SYNCED_CHANNEL);
+    ch.onmessage = () => { reload.current(); void readSync(); };
+    return () => ch.close();
+  }, [readSync]);
   const startRelogin = async () => {
     await call('account.signOutSync', {}); // the dropped login is useless; the local vault stays
     setView({ name: 'relogin' });

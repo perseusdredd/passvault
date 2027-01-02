@@ -152,9 +152,9 @@ export class SyncClient {
   /**
    * Subscribe to server change events. Browser EventSource cannot send an Authorization
    * header, so this reads the SSE stream via fetch (works in MV3 service workers).
-   * Returns an unsubscribe function; a no-op when streaming is unavailable.
+   * Returns an unsubscribe function; a no-op when streaming is unavailable. `onEnd`: the stream is over, whatever the reason.
    */
-  subscribe(onChange: (version: number) => void): () => void {
+  subscribe(onChange: (version: number) => void, onEnd?: () => void): () => void {
     if (typeof AbortController === 'undefined') return () => {};
     const ctrl = new AbortController();
     const run = async (): Promise<void> => {
@@ -182,7 +182,7 @@ export class SyncClient {
         }
       }
     };
-    void run().catch(() => {});
+    void run().catch(() => {}).finally(() => onEnd?.());
     return () => ctrl.abort();
   }
 }
