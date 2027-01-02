@@ -56,6 +56,8 @@ export interface RpcMap {
   // --- passkeys (WebAuthn JSON crosses the boundary as opaque serializable data) ---
   'passkey.create':     { req: { origin: string; options: unknown; frame?: FrameContext; requestId?: string }; res: { ok: boolean; credential?: unknown; error?: string } };
   /** the page gave up (abort, navigation): close the window of that request */
+  /** pixel ratio of the sender's tab (its top frame); a frame that draws much smaller than that was shrunk by the page around it */
+  'tab.scale':          { req: {}; res: { dpr: number | null } };
   'passkey.cancel':     { req: { requestId: string }; res: { ok: true } };
   /** passkeys a page may be offered in the menu of a sign-in field; 'declined' = the request itself is not valid here */
   'passkey.candidates': { req: { options: unknown }; res: { items: Array<{ id: string; title: string; user: string }>; error?: string } };
@@ -78,7 +80,7 @@ export interface RpcMap {
   'sync.link':          { req: { serverUrl: string; accountId: string; token: string }; res: { ok: boolean; error?: string } };
   'sync.now':           { req: {};                               res: { ok: boolean; error?: string } };
   'sync.disable':       { req: {};                               res: { ok: true } };
-  'account.info':       { req: {};                               res: { email: string | null; serverUrl: string } };
+  'account.info':       { req: {};                               res: { email: string | null; serverUrl: string; accountId: string | null } };
   'account.requestCode': { req: { serverUrl: string; email: string }; res: { ok: boolean; error?: string } };
   'account.signup':     { req: { serverUrl: string; email: string; code: string; masterPassword: string }; res: { ok: boolean; error?: string } };
   'account.relogin':    { req: { masterPassword: string };       res: { ok: boolean; error?: string } };
@@ -101,7 +103,8 @@ export interface RpcMap {
   'attach.get':         { req: { itemId: string; attachmentId: string }; res: { dataB64: string | null; name?: string; mime?: string } };
   'attach.remove':      { req: { itemId: string; attachmentId: string }; res: { ok: boolean } };
   // --- account-to-account sharing (RSA-OAEP hybrid; server holds only ciphertext + public keys) ---
-  'account.ensureKeypair': { req: {};                          res: { ok: boolean; publicKey?: string; error?: string } };
+  /** ifChanged: nothing to do when this key is already published (two devices can settle on another one in a sync) */
+  'account.ensureKeypair': { req: { ifChanged?: boolean };     res: { ok: boolean; publicKey?: string; error?: string } };
   'share.toAccount':    { req: { itemId: string; toAccountId: string }; res: { ok: boolean; error?: string } };
   'shares.inbox':       { req: {};                               res: { shares: Array<{ id: string; from: string; title: string }>; /** ids that cannot be opened with this account's key */ unreadable: string[] } };
   'shares.accept':      { req: { id: string };                   res: { ok: boolean; error?: string } };

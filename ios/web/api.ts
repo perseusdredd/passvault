@@ -295,7 +295,7 @@ export function createApi() {
       if (password && pw) pw.value = password;
       return draftOf(it, true);
     },
-    'ui.draft': async ({ id }: { id: string }) => draftOf(editing = await item(id), false),
+    'ui.draft': async ({ id }: { id: string }) => draftOf(L.withoutTotpTwin(editing = await item(id)), false),
     /** Merge the editor's fields into the stored item. Validation problems come back per field; anything else throws. */
     'ui.save': async ({ draft: d }: { draft: Draft }) => {
       const now = Date.now();
@@ -309,7 +309,7 @@ export function createApi() {
           fields: s.fields.map((f) => ({ id: f.id, label: f.label, kind: f.kind, value: f.value, ...(f.concealed ? { concealed: true } : {}) })),
         })),
       };
-      const v = L.validateItem(next, d.totp);
+      const v = L.validateItem(next, d.totp, d.isNew ? [] : base.uris);
       if (!v.ok) return { errors: Object.fromEntries(Object.entries(v.codes).map(([k, c]) => [k, tr(`val.${c}`)])) };
       return { errors: {}, id: (await send('items.save', { item: L.prepareForSave(next, d.totp, now) })).id };
     },
@@ -368,7 +368,7 @@ export function createApi() {
     }),
     'ui.tags': async () => ({ tags: tagCounts((await send('items.list', {})).items).map(([name, count]) => ({ name, count })) }),
     'ui.inbox': async () => ({
-      shares: L.normalizeInbox((await send('shares.inbox', {})).shares)
+      shares: L.normalizeInbox((await send('shares.inbox', {}).catch((e: Error) => { throw e.message === 'inbox-failed' ? new Error(tr('inbox.failed')) : e; })).shares)
         .map((s) => ({ id: s.id, title: s.title || tr('common.untitled'), from: tr('inbox.from', { from: L.shortAccountId(s.from) }) })),
     }),
     'ui.shareLink': async ({ id }: { id: string }) => {

@@ -3,13 +3,13 @@
 // usage: npx wxt build && npm run pages -- [only this name part | 1/2 for the first half]
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const only = process.argv[2] ?? '';
-const ext = resolve('.output/chrome-mv3');
-if (!existsSync(join(ext, 'manifest.json'))) { console.error('build first: npx wxt build'); process.exit(1); }
+const built = resolve('.output/chrome-mv3');
+if (!existsSync(join(built, 'manifest.json'))) { console.error('build first: npx wxt build'); process.exit(1); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const LOGIN = '<form id=f onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password name=password id=p><button id=b>Sign in</button></form>';
@@ -39,6 +39,13 @@ const PAGES = {
   '/change': '<form id=f onsubmit="window.sent=1;return false"><label>Mevcut şifre<input type=password id=p></label><label>Yeni şifre<input type=password id=n></label><label>Yeni şifre (tekrar)<input type=password id=r></label><button>Save</button></form>',
   '/shadow': '<div id=h></div><script>h.attachShadow({mode:"open"}).innerHTML=\'<form><input name=username id=u><input type=password id=p><button>Go</button></form>\';h.shadowRoot.querySelector("form").onsubmit=()=>{window.sent=1;return false}</script>',
   '/blank': '<p>nothing here</p>',
+  '/zoom': '<style>html{zoom:.12}</style><form><input name=cardnumber id=u></form>',
+  '/zoomhost': '<form><input name=cardnumber id=u></form><script>new MutationObserver(()=>document.querySelector("passvault-menu")?.style.setProperty("zoom",".12","important")).observe(document,{childList:true,subtree:true})</script>',
+  '/zoomframe': '<iframe id=i src="/card" style="position:fixed;left:0;top:0;width:900px;height:600px;zoom:.12"></iframe>',
+  '/popup': `<div id=d>${LOGIN}</div><script>document.addEventListener("pointerdown",(e)=>{if(!d.contains(e.target))d.remove()})</script>`,
+  '/eye2': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button onclick="p.type=`text`;return false">eye</button><button type=submit>Sign in</button></form>',
+  '/google': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><button onclick="window.eye=1;return false">Continue with Google</button><input name=username id=u><input type=password id=p><button>Sign in</button></form>',
+  '/dialogshadow': `<dialog id=d><div id=h></div></dialog><script>h.attachShadow({mode:"open"}).innerHTML=\`${LOGIN}\`;d.showModal()</script>`,
   '/passkey': '<form><input name=username id=u autocomplete="username webauthn"><button>Next</button></form>',
 };
 const server = createServer((q, s) => {
@@ -50,6 +57,11 @@ await new Promise((r) => server.on('listening', r));
 const site = `http://localhost:${server.address().port}`;
 
 const profile = mkdtempSync(join(tmpdir(), 'pvpages-'));
+// a copy without the idle permission: a PC whose screen is locked would lock the vault in the middle of a check
+const ext = join(profile, 'ext');
+cpSync(built, ext, { recursive: true });
+const manifest = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));
+writeFileSync(join(ext, 'manifest.json'), JSON.stringify({ ...manifest, permissions: manifest.permissions.filter((x) => x !== 'idle') }));
 const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', [
   '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--host-resolver-rules=MAP localhost 127.0.0.1',
   `--load-extension=${ext}`, `--disable-extensions-except=${ext}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--no-first-run', 'about:blank',
@@ -119,7 +131,7 @@ const open = async (url) => {
     ...p, key, move, clickAt, rect,
     type: async (text) => { await p.cdp('Input.insertText', { text }); await sleep(100); },
     click: async (sel, in_) => { const r = await rect(sel, in_); await clickAt(r.left + 5, r.top + r.height / 2); },
-    pickRow: async (sel) => { const r = await rect(sel); await move(r.left + 31, r.bottom + 25); await sleep(500); await clickAt(r.left + 30, r.bottom + 25); }, // first row of the menu
+    pickRow: async (sel) => { for (let i = 0; i < 40 && !(await p.ev(`!!document.querySelector('passvault-menu')`)); i++) await sleep(50); await sleep(100); const r = await rect(sel); await move(r.left + 31, r.bottom + 25); await sleep(500); await clickAt(r.left + 30, r.bottom + 25); }, // first row of the menu
     menu: () => p.ev(`!!document.querySelector('passvault-menu')`),
     // the save bar comes 0.8 s after the submit; wait a bit longer for it
     bar: () => p.ev(`new Promise((r) => { const t0 = Date.now(); const i = setInterval(() => { const b = !!document.querySelector('passvault-save'); if (b || Date.now() - t0 > 2500) { clearInterval(i); r(b); } }, 50); })`),
@@ -204,6 +216,41 @@ const checks = {
       await p.close();
     }
   },
+  'a menu shrunk to a speck gives no card': async (t) => {
+    for (const [path, k] of [['zoom', 0.12], ['zoomhost', 0.12], ['zoomframe', 0.12]]) {
+      const p = await open(`${site}/${path}`);
+      const doc = path === 'zoomframe' ? 'i.contentDocument' : 'document';
+      await p.ev(`${doc}.getElementById('u').focus()`);
+      await sleep(900);
+      const r = await p.ev(`(({left,bottom})=>({left,bottom}))(${doc}.getElementById('u').getBoundingClientRect())`);
+      const [x, y] = path === 'zoomframe' ? [(r.left + 30) * k, (r.bottom + 25) * k] : path === 'zoom' ? [r.left + 30 * k, r.bottom + 25 * k] : [(r.left + 30) * k, (r.bottom + 25) * k];
+      await p.move(x + 1, y);
+      await sleep(500);
+      await p.clickAt(x, y);
+      await p.ev(`document.documentElement.style.zoom = 1, document.querySelector('iframe')?.style.setProperty('zoom', 1)`);
+      await p.clickAt(x, y);
+      t.equal(await p.ev(`${doc}.getElementById('u').value`), '', path);
+      await p.close();
+    }
+  },
+  'a pop-up that closes on an outside click stays open for a pick': async (t) => {
+    const p = await open(`${site}/popup`);
+    await p.click('#u');
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['ada', 'saved-pw']);
+    await p.close();
+  },
+  'a login in a shadow root inside a modal dialog can be picked': async (t) => {
+    const p = await open(`${site}/dialogshadow`);
+    const r = await p.rect('#u', 'h.shadowRoot');
+    await p.clickAt(r.left + 5, r.top + 8);
+    await sleep(500);
+    await p.move(r.left + 31, r.bottom + 25);
+    await sleep(500);
+    await p.clickAt(r.left + 30, r.bottom + 25);
+    t.equal(await p.ev(`[...h.shadowRoot.querySelectorAll('input')].map((i) => i.value)`), ['ada', 'saved-pw']);
+    await p.close();
+  },
   'a login in a modal dialog can be picked': async (t) => {
     const p = await open(`${site}/dialog`);
     await p.click('#u');
@@ -220,7 +267,7 @@ const checks = {
   },
   'submit after autofill presses the right button': async (t) => {
     await rpc('settings.set', { patch: { autofillSubmit: true } });
-    for (const path of ['eye', 'loose']) {
+    for (const path of ['eye', 'loose', 'eye2', 'google']) {
       const p = await open(`${site}/${path}`);
       await p.click('#u');
       await p.pickRow('#u');
@@ -377,6 +424,61 @@ const checks = {
     t.equal(await q.ev('window.got'), [id, true, true]);
     t.equal(await windows(), 0);
     await q.close();
+    // the page gives up: at once, or while the password window is open
+    const ask = (x, uv) => x.ev(`window.ac=new AbortController();navigator.credentials.get({mediation:'conditional',signal:ac.signal,publicKey:{challenge:new Uint8Array(16),userVerification:'${uv}'}}).catch(()=>0);0`);
+    const a = await open(`${site}/passkey`);
+    await a.ev(`window.ac=new AbortController();navigator.credentials.get({mediation:'conditional',signal:ac.signal,publicKey:{challenge:new Uint8Array(16)}}).catch(()=>0);ac.abort()`);
+    await sleep(300);
+    await a.click('#u');
+    await a.pickRow('#u');
+    t.equal(await a.values('#u'), ['ada'], 'dead request');
+    await a.ev(`u.value='';u.blur()`);
+    await ask(a, 'required');
+    await sleep(300);
+    await a.click('#u');
+    await a.pickRow('#u');
+    await sleep(900);
+    const opened = await windows();
+    await a.ev('ac.abort()');
+    await sleep(500);
+    t.equal([opened, await windows()], [1, 0], 'window after abort');
+    await a.close();
+  },
+  'a fast search and Enter copies what was typed, not the old first row': async (t) => {
+    await home.cdp('Browser.grantPermissions', { origin: extUrl, permissions: ['clipboardReadWrite'] });
+    await login('Aaa', 'a', 'wrong-pw', 'https://aaa.example', 'host');
+    await login('Zoom', 'z', 'zoom-pw', 'https://zoom.example', 'host');
+    const p = await open(`${extUrl}/popup.html`);
+    await p.cdp('Page.bringToFront');
+    await p.ev(`document.querySelector('input[type=search], .search input').focus()`);
+    await p.cdp('Input.insertText', { text: 'zoom' });
+    await p.key('Enter');
+    await sleep(500);
+    t.equal(await p.ev('navigator.clipboard.readText()'), 'zoom-pw');
+    await p.close();
+  },
+  'an unsaved edit survives a lock, and an app address does not block saving': async (t) => {
+    await rpc('items.save', { item: { ...base, type: 'login', title: 'Spotify', uris: [{ href: 'https://spotify.example', match: 'host' }, { href: 'androidapp://com.spotify.music', match: 'host' }], sections: [{ id: 's', fields: [f('username', 'Username', 'text', 'me'), f('password', 'Password', 'password', 'old')] }] } });
+    const p = await open(`${extUrl}/popup.html`);
+    const setTitle = (v) => p.ev(`(()=>{const i=[...document.querySelectorAll('main input')].find((x)=>x.value==='Spotify'||x.value==='Music');i.focus();i.select()})()`).then(() => p.type(v));
+    for (let n = 0; n < 20 && !(await p.ev(`document.body.innerText.includes('Spotify')`)); n++) await sleep(100);
+    await p.ev(`[...document.querySelectorAll('.item-li button')].find((b)=>b.textContent.includes('Spotify')).click()`);
+    await sleep(400);
+    await p.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69, modifiers: 2 });
+    await sleep(400);
+    await setTitle('Music');
+    await rpc('vault.lock');
+    await sleep(600);
+    t.equal(await p.ev(`document.querySelectorAll('.item-li').length + document.body.innerText.includes('Music')`), 0, 'nothing of the vault stays on screen');
+    await p.ev(`document.querySelector('input[type=password]').focus()`);
+    await p.type('page-check');
+    await p.key('Enter');
+    await sleep(1500);
+    t.equal(await p.ev(`[...document.querySelectorAll('main input')].some((x)=>x.value==='Music')`), true, 'the edit is back');
+    await p.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 });
+    await sleep(500);
+    t.equal((await rpc('items.list', {})).items.some((i) => i.title === 'Music'), true, 'saved');
+    await p.close();
   },
   'a copied password leaves the clipboard on time': async (t) => {
     await home.cdp('Browser.grantPermissions', { origin: extUrl, permissions: ['clipboardReadWrite'] });

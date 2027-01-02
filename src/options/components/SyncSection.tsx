@@ -97,6 +97,14 @@ export function SyncSection({ locale }: { locale: Settings['locale'] }) {
       setResult({ kind: 'ok', msg: L('disabledDone') });
     });
 
+  const onEnable = () =>
+    void run(async () => {
+      const { settings } = await rpc('settings.get', {});
+      await rpc('settings.set', { patch: { sync: { ...settings.sync, enabled: true } } });
+      const r = await rpc('sync.now', {});
+      setResult(r.ok ? { kind: 'ok', msg: L('syncDone') } : { kind: 'error', msg: `${L('syncFail')} ${r.error ?? ''}`.trim() });
+    });
+
   const onCopy = async () => {
     if (!kit) return;
     try {
@@ -235,7 +243,9 @@ export function SyncSection({ locale }: { locale: Settings['locale'] }) {
 
       <div className="pv-actions">
         <Button onClick={onNow} disabled={!status?.configured}>{L('syncNow')}</Button>
-        <Button onClick={onDisable} disabled={!status?.enabled && !status?.configured}>{L('disableSync')}</Button>
+        {status?.configured && !status.enabled
+          ? <Button variant="primary" onClick={onEnable}>{L('enableSync')}</Button>
+          : <Button onClick={onDisable} disabled={!status?.configured}>{L('disableSync')}</Button>}
       </div>
     </fieldset>
   );

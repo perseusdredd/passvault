@@ -39,6 +39,8 @@ const MAX_INBOX_RECORDS = 200;
 const MAX_INBOX_BYTES = 8 * 1024 * 1024;
 /** device-bound quick-unlock record (chrome.storage.local, never synced, never logged) */
 const QUICK_KEY = 'pv:quick';
+/** "account id, public key" last put on the server for account sharing */
+const KEY_PUBLISHED = 'pv:key-published';
 const B64_RE =/^[A-Za-z0-9+/]*={0,2}$/;
 type ShareData = NonNullable<ReturnType<typeof parseSharePayload>>['data'];
 
@@ -532,12 +534,14 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       };
     },
 
-    'account.ensureKeypair': async () => {
+    'account.ensureKeypair': async ({ ifChanged }) => {
       try {
         if (store.state().state !== 'unlocked') return { ok: false, error: 'locked' };
         const c = await syncCreds();
         if (!c) return { ok: false, error: 'no-server' };
         const { publicKeyB64 } = await store.ensureAccountKeyPair();
+        const published = `${c.accountId} ${publicKeyB64}`;
+        if (ifChanged && (await chrome.storage.local.get(KEY_PUBLISHED))[KEY_PUBLISHED] === published) return { ok: true, publicKey: publicKeyB64 };
         try {
           const r = await doFetch(`${c.base}/v1/accounts/${encodeURIComponent(c.accountId)}/pubkey`, {
             method: 'POST',
@@ -548,6 +552,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         } catch {
           return { ok: false, error: 'network' };
         }
+        await chrome.storage.local.set({ [KEY_PUBLISHED]: published });
         sync.schedule();
         return { ok: true, publicKey: publicKeyB64 };
       } catch (e) {
@@ -617,11 +622,11 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
           const r = await doFetch(`${c.base}/v1/accounts/${encodeURIComponent(c.accountId)}/inbox`, {
             headers: auth(c),
           });
-          if (!r.ok) return { shares: [], unreadable: [] };
+          if (!r.ok) throw new Error(`server-${r.status}`);
           const body = (await r.json()) as { shares?: unknown };
           records = Array.isArray(body.shares) ? body.shares : [];
         } catch {
-          return { shares: [], unreadable: [] };
+          throw new Error('inbox-failed'); // an empty list would read as "nothing was shared"
         }
         // M1: fetch the private key per operation, drop the reference when done.
         let priv: string | null = await store.getAccountPrivateKeyPkcs8B64();
@@ -882,6 +887,12 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       return { ok: true };
     },
 
+    'tab.scale': async (_req, ctx) => {
+      if (ctx.kind !== 'content' || ctx.tabId === undefined) return { dpr: null };
+      const dpr: unknown = await chrome.tabs.sendMessage(ctx.tabId, { type: 'pv:scale' }, { frameId: 0 }).catch(() => null);
+      return { dpr: typeof dpr === 'number' ? dpr : null };
+    },
+
     'passkey.cancel': async ({ requestId }, ctx) => {
       if (typeof requestId === 'string') cancelConsent(requestKey(ctx, requestId));
       return { ok: true };
@@ -1087,7 +1098,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       return { imported, skipped };
     },
 
-    'account.info': () => account.info(),
+    'account.info': async () => ({ ...(await account.info()), accountId: (await syncCreds())?.accountId ?? null }),
     'account.requestCode': ({ serverUrl, email }) => account.requestCode(serverUrl, email),
     'account.signup': ({ serverUrl, email, code, masterPassword }) => account.signup(serverUrl, email, code, masterPassword),
     // not serialized(): login ends in vault.unlock, which takes the unlock chain itself

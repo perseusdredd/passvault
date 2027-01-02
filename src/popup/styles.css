@@ -67,8 +67,7 @@ textarea.input { resize: vertical; }
 .item-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-sub { font-size: 12px; color: var(--muted); }
 .fav { color: #e0a800; }
-.avatar { width: 32px; height: 32px; flex: none; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; background: hsl(var(--hue, 210) 55% 85%); color: hsl(var(--hue, 210) 55% 25%); }
-@media (prefers-color-scheme: dark) { .avatar { background: hsl(var(--hue, 210) 35% 28%); color: hsl(var(--hue, 210) 70% 85%); } }
+.avatar { width: 32px; height: 32px; flex: none; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; background: light-dark(hsl(var(--hue, 210) 55% 85%), hsl(var(--hue, 210) 35% 28%)); color: light-dark(hsl(var(--hue, 210) 55% 25%), hsl(var(--hue, 210) 70% 85%)); }
 
 .detail-head { display: flex; align-items: center; gap: 10px; }
 .detail-title { font-size: 18px; overflow-wrap: anywhere; }

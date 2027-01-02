@@ -62,11 +62,10 @@ function section(title: string | undefined, fields: Field[]): Section {
   return s;
 }
 
-function loginSection(username: string, password: string, totp?: string): Section {
+function loginSection(username: string, password: string): Section {
   const fs: Field[] = [];
   if (username) fs.push(mkField('username', 'text', username));
   if (password) fs.push(mkField('password', 'password', password, true));
-  if (totp) fs.push(mkField('one-time password', 'otp', totp, true));
   return section('Login', fs);
 }
 
@@ -266,7 +265,7 @@ export function importBitwarden(json: unknown, defaultVaultId = 'default', leftO
       type = 'login';
       for (const u of arr(l['uris'])) if (isObj(u) && str(u['uri'])) urls.push(str(u['uri']));
       totp = str(l['totp']);
-      sections.push(loginSection(str(l['username']), str(l['password']), totp));
+      sections.push(loginSection(str(l['username']), str(l['password'])));
     } else if (t === 3 && isObj(raw['card'])) {
       const c = raw['card'] as Obj;
       type = 'creditCard';
@@ -361,7 +360,7 @@ function loginFromCols(
   const type: ItemType = !hasCreds && (isNote || !o.url) ? 'secureNote' : 'login';
   return mkItem(vaultId, type, o.title || hostOf(urls[0] ?? ''), {
     uris: isNote ? [] : urls,
-    sections: type === 'login' ? [loginSection(o.username, o.password, o.totp)] : [],
+    sections: type === 'login' ? [loginSection(o.username, o.password)] : [],
     notes: o.notes,
     totp: o.totp,
     tags: o.tags,

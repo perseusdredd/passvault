@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronDown, ChevronRight, Combine, EyeOff, RotateCcw, ShieldAlert } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import type { WatchtowerReport } from '@core/watchtower';
 import { call } from '../api';
 import { Button } from '../components';
@@ -19,9 +19,12 @@ export interface WatchtowerProps {
   titleOf?: (id: string) => string;
   /** Called after a merge changed vault items (refresh the list). */
   onChanged?: () => void;
+  /** the last online check, kept by the caller while this screen is closed */
+  lastOnline: MutableRefObject<OnlineResult | null>;
 }
+export interface OnlineResult { at: number; breached: WatchtowerReport['breached'] }
 
-export function Watchtower({ onBack, onOpen, onLocked, onCount, titleOf, onChanged }: WatchtowerProps) {
+export function Watchtower({ onBack, onOpen, onLocked, onCount, titleOf, onChanged, lastOnline }: WatchtowerProps) {
   const { tr } = useI18n();
   const [report, setReport] = useState<WatchtowerReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +64,11 @@ export function Watchtower({ onBack, onOpen, onLocked, onCount, titleOf, onChang
       // forget ignore entries of items that are gone (deleted, in trash or purged)
       const all = await call('items.list', {});
       if (!alive || !all.ok) return;
+      const last = lastOnline.current;
+      if (last) { // an item saved since then may have another password
+        const old = new Set(all.data.items.filter((i) => i.updatedAt <= last.at).map((i) => i.id));
+        setReport((cur) => (cur ? mergeBreached(cur, { breached: last.breached.filter((b) => old.has(b.itemId)) }) : cur));
+      }
       setIgnored((m) => {
         const next = pruneIgnored(m, new Set(all.data.items.map((i) => i.id)));
         if (next !== m) localStorage.setItem(WT_IGNORE_KEY, JSON.stringify(next));
@@ -85,10 +93,12 @@ export function Watchtower({ onBack, onOpen, onLocked, onCount, titleOf, onChang
       return;
     }
     setError(null);
-    setReport((cur) => (cur ? { ...mergeBreached(cur, r.data.report), score: r.data.report.score } : r.data.report));
+    const next = report ? mergeBreached({ ...r.data.report, breached: report.breached }, r.data.report) : r.data.report;
+    lastOnline.current = { at: Date.now(), breached: next.breached };
+    setReport(next);
     const missed = r.data.report.unchecked?.length ?? 0;
     setNotice(missed ? tr('wt.breachPartial', { n: missed }) : tr('wt.breachDone'));
-  }, [onLocked, tr]);
+  }, [onLocked, tr, report, lastOnline]);
 
   const merge = useCallback(async (ids: string[]) => {
     setBusy(true);

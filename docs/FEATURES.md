@@ -205,6 +205,15 @@ Reviewed: Watchtower ignore list, passkey rpId check, desktop clipboard write, I
 - Clipboard (task 102): locking the vault clears a copied secret that is still waiting for its timed clear; without a pending copy the clipboard is left alone.
 - Copy feedback (tasks 103-104): list copy notices say when the clipboard clears; Settings shows the clear time readably ("45 sn", "Hiçbir zaman").
 
+## Screens and sync (2027-01-02)
+
+- Sync is immediate both ways: a save uploads at once, and the server tells the other open devices over the vault's event stream, and their lists refresh by themselves. Nothing is sent when nothing changed. A change made right before locking is still uploaded.
+- Merging works on version ids, so two devices that edited different fields of one item both keep their change; a removed attachment can come back if the other device edited the item meanwhile.
+- Editor: an unsaved draft survives the lock screen and a visit to Settings. Fast typing plus Enter in the search waits for the right list.
+- Sync switched off on this device is shown in the list; Settings can switch it on again. The inbox shows your account ID, which others need to share with you.
+- Import: a 2FA secret that is both a field and the item's own code is stored once; Android app addresses (`androidapp://`) are kept and do not block saving.
+- Watchtower keeps the last online breach result instead of showing "no breaches" when the check could not run.
+
 ## Native iOS app (2027-01-01)
 
 - Every screen is SwiftUI (`ios/App`): vault list, item detail and editor, generator, security audit, account and sync, import/export, trash, tags, passkeys, shared items, Emergency Kit. No page of the web UI is in the app.

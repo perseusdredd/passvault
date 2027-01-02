@@ -3,7 +3,7 @@ import type { ItemMeta } from '@core/models/item';
 import {
   filterItems, unlockErrorText, groupItems, groupLetter, formatTotp, relativeTime, passwordStrength,
   totpFraction, ringOffset, secondsUntil, totpUrgent, normalizeTotpInput, newItem,
-  validateItem, prepareForSave, parseTags, fieldInputType, safeHref, hostOf, isLockedError,
+  validateItem, withoutTotpTwin, prepareForSave, parseTags, fieldInputType, safeHref, hostOf, isLockedError,
   avatarHue, initialOf, sortItems, hasTotp, templateSections, typeLabel, ibanValid, EDITABLE_TYPES, groupFour, isGroupedField, editorKeyAction, parseSearch, visibleTags,
   relativeParts, strengthKey, sortHistory, formatTimestamp, shareErrorKind, validateShareLink, validateAccountId, accountShareErrorKind, normalizeInbox, shortAccountId, inboxBadge,
   ITEM_TYPE_LABELS, FIELD_KINDS, formatBytes, dataUrlToBase64, normalizeMime, safeFileName,
@@ -255,12 +255,25 @@ describe('editor logic', () => {
     expect(validateItem(it).ok).toBe(true);
     it.uris = [{ href: 'javascript:1', match: 'host' }];
     expect(validateItem(it).errors.uri).toBeDefined();
+    // an address the item came with does not block saving; a pattern only has to be one
+    const app = { href: 'androidapp://com.spotify.music', match: 'host' as const };
+    it.uris = [app, { href: '^https://.*\\.x\\.com', match: 'regex' }];
+    expect(validateItem(it, '', [app]).ok).toBe(true);
+    expect(validateItem(it, '').ok).toBe(false);
+    it.uris = [{ href: '(', match: 'regex' }];
+    expect(validateItem(it).ok).toBe(false);
     it.uris = [];
     expect(validateItem(it, 'bad!').errors.totp).toBeDefined();
     expect(validateItem(it, 'JBSWY3DPEHPK3PXP').ok).toBe(true);
     const f = it.sections[0]?.fields[0];
     if (f) f.label = ' ';
     expect(validateItem(it).errors['label:username']).toBeDefined();
+  });
+  it('the editor hides the second copy of the 2FA secret that older imports made, and nothing else', () => {
+    const otp = (id: string, value: string) => ({ id, label: 'otp', kind: 'otp' as const, value });
+    const it = { ...newItem('login', 'v1', 'id1', 1), totp: 'AAAA', sections: [{ id: 's', fields: [otp('a', 'AAAA'), otp('b', 'BBBB')] }] };
+    expect(withoutTotpTwin(it).sections[0]!.fields.map((f) => f.id)).toEqual(['b']);
+    expect(withoutTotpTwin({ ...it, totp: undefined }).sections[0]!.fields).toHaveLength(2);
   });
   it('prepareForSave trims, drops empty uris, sets totp and updatedAt', () => {
     const it = newItem('login', 'v1', 'id1', 1);
@@ -498,7 +511,7 @@ describe('syncIndicator', () => {
   it('maps sync status to what the list shows', () => {
     expect(syncIndicator(null, null)).toEqual({ kind: 'off' });
     expect(syncIndicator({ enabled: false, configured: false }, null)).toEqual({ kind: 'off' });
-    expect(syncIndicator({ enabled: false, configured: true }, 'a@b.c')).toEqual({ kind: 'off' });
+    expect(syncIndicator({ enabled: false, configured: true }, 'a@b.c')).toEqual({ kind: 'disabled' });
     expect(syncIndicator({ ...on }, null)).toEqual({ kind: 'ok', lastSyncAt: null });
     expect(syncIndicator({ ...on, lastSyncAt: 5 }, null)).toEqual({ kind: 'ok', lastSyncAt: 5 });
     expect(syncIndicator({ ...on, lastSyncAt: 5, lastError: 'sync error' }, null)).toEqual({ kind: 'error' });

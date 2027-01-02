@@ -22,7 +22,8 @@ const fieldOf = (it: VaultItem, name: string) =>
 function primaryDomain(it: VaultItem): string | undefined {
   for (const u of it.uris) {
     try {
-      const host = new URL(u.href.trim()).hostname;
+      const href = u.href.trim();
+      const host = new URL(href.includes('://') ? href : `https://${href}`).hostname;
       if (host) return registrableDomain(host);
     } catch { /* not a URL: try the next one */ }
   }

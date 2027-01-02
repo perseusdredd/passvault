@@ -368,6 +368,21 @@ describe('sync integrity', () => {
     expect(earlier).toContain('NEW');
   });
 
+  it('a counter step or a cleared history on both devices does not hide which side changed the password', async () => {
+    for (const quiet of [(s: PassVaultStore, id: string) => s.updateItem(id, (i) => ({ ...i }), { noHistory: true }), (s: PassVaultStore, id: string) => s.clearHistory(id)]) {
+      const { a, b, id } = await pair();
+      for (const s of [a, b]) { await tick(); await quiet(s, id); await tick(); await quiet(s, id); }
+      await tick();
+      await b.updateItem(id, (i) => withPw(i, 'NEW'));
+      await tick();
+      await a.updateItem(id, (i) => ({ ...i, title: 'renamed' }));
+      const [fromA, fromB] = [await exportOrFail(a), await exportOrFail(b)];
+      await a.importBlob(fromB);
+      await b.importBlob(fromA);
+      for (const s of [a, b]) { const i = (await s.getItem(id))!; expect([i.title, pw(i)]).toEqual(['renamed', 'NEW']); }
+    }
+  });
+
   it('two devices changed one item apart: both changes survive, whoever saved more often or last', async () => {
     for (const passwordFirst of [true, false]) {
       const { a, b, id } = await pair();
@@ -728,6 +743,16 @@ describe('account keypair binding (H-A2)', () => {
     const { a, b } = await setup();
     await b.importBlob(await exportOrFail(a));
     expect(await b.getAccountPublicKey()).toBe(await a.getAccountPublicKey());
+  });
+
+  it('two devices that each made a keypair settle on the same one', async () => {
+    const { a, b } = await setup();
+    await b.ensureAccountKeyPair();
+    const [fromA, fromB] = [await exportOrFail(a), await exportOrFail(b)];
+    await a.importBlob(fromB);
+    await b.importBlob(fromA);
+    expect(await a.getAccountPublicKey()).toBe(await b.getAccountPublicKey());
+    expect(await a.getAccountPrivateKeyPkcs8B64()).toBe(await b.getAccountPrivateKeyPkcs8B64());
   });
 
   it('importBlob rejects a keypair whose public key does not match the private key', async () => {

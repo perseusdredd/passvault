@@ -13,6 +13,12 @@ import { hideSavePrompt, showSavePrompt } from './savePrompt';
 import { menuRequest } from '../passkey/menuRequest';
 import { deepActiveElement, loginMenuItems, passkeyMenuItems, typedPassword, parseFillMessage, planTriggeredFill, profileMenuItems, type FillVia } from './trigger';
 
+/** The least a frame may be drawn at for a card or passkey pick: the page around it can shrink it with CSS zoom, unseen from in here. */
+async function frameScale(): Promise<number> {
+  if (window === window.top) return 0; // here the menu's own size shows it
+  return ((await rpc('tab.scale', {}).catch(() => null))?.dpr ?? 1) * 0.6;
+}
+
 /** What to ask the background for; it finds the matching field of the item. */
 const FIELD_USERNAME = 'username';
 const FIELD_PASSWORD = 'password';
@@ -123,11 +129,13 @@ export class AutofillController {
     if (!items.length || (!triggered && !inlineMenu)) return;
     const plan = triggered ? planTriggeredFill(items) : { kind: 'menu' as const };
     if (plan.kind === 'fill') return this.fillProfile(anchor, plan.id);
+    const scale = await frameScale();
     showInlineMenu(
       anchor,
       profileMenuItems(items),
       (picked) => void this.fillProfile(anchor, picked.id).catch(hideInlineMenu),
       true, // offered on every site, also hostile ones
+      scale,
     );
   }
 
@@ -162,10 +170,11 @@ export class AutofillController {
     if (plan.kind === 'none') return;
     const asked = menuRequest();
     const passkeys = asked ? (await rpc('passkey.candidates', { options: asked.options }).catch(() => ({ items: [] }))).items : [];
+    const scale = passkeys.length ? await frameScale() : 0;
     showInlineMenu(anchor, [...passkeyMenuItems(passkeys, navigator.language), ...logins], (picked) => {
       if (asked && passkeys.some((p) => p.id === picked.id)) return asked.pick(picked.id);
       if (form) void this.fillWith(form, picked.id, submit).catch(hideInlineMenu); // locked since the menu opened
-    }, passkeys.length > 0); // the pick also approves the passkey: nothing may lie over the menu
+    }, passkeys.length > 0, scale); // the pick also approves the passkey: nothing may lie over the menu
   }
 
   private async fillWith(form: DetectedForm, id: string, submit = false): Promise<void> {
@@ -188,7 +197,8 @@ export class AutofillController {
     if (e.isTrusted) this.contextTarget = e.composedPath()[0] ?? e.target;
   };
 
-  private onMessage = (msg: unknown, sender: chrome.runtime.MessageSender): void => {
+  private onMessage = (msg: unknown, sender: chrome.runtime.MessageSender, reply: (r: unknown) => void): void => {
+    if (sender.id === chrome.runtime.id && (msg as { type?: unknown } | null)?.type === 'pv:scale') return reply(devicePixelRatio);
     const via = parseFillMessage(msg, sender.id, chrome.runtime.id);
     if (via) void this.fillFromTrigger(via).catch(() => { /* locked / insecure origin: nothing to fill */ });
   };

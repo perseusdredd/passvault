@@ -1,5 +1,4 @@
-:root { color-scheme: light dark; --bg:#fff; --fg:#1a1a1a; --mut:#666; --bd:#d8d8d8; --ac:#2563eb; --dn:#b91c1c; }
-@media (prefers-color-scheme: dark) { :root { --bg:#16181d; --fg:#eceff4; --mut:#9aa3b2; --bd:#343944; --ac:#4f8cff; --dn:#f87171; } }
+:root { --bg:light-dark(#fff,#16181d); --fg:light-dark(#1a1a1a,#eceff4); --mut:light-dark(#666,#9aa3b2); --bd:light-dark(#d8d8d8,#343944); --ac:light-dark(#2563eb,#4f8cff); --dn:light-dark(#b91c1c,#f87171); } /* theme.css sets the color-scheme */
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
 .pv-card { padding:18px; display:flex; flex-direction:column; gap:8px; }
 h1 { font-size:16px; margin:0 0 4px; }

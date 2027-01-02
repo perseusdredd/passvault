@@ -18,7 +18,7 @@ function login(id: string, user: string, pw: string, href: string, over: Partial
 describe('findDuplicates', () => {
   it('groups logins by registrable domain + username, newest first', () => {
     const g = findDuplicates([
-      login('a', 'Me@x.com', 'p1', 'https://www.example.com/login', { updatedAt: 1 }),
+      login('a', 'Me@x.com', 'p1', 'www.example.com/login', { updatedAt: 1 }),
       login('b', 'me@x.com ', 'p2', 'https://accounts.example.com', { updatedAt: 5 }),
       login('c', 'other', 'p1', 'https://example.com'),
       login('d', 'me@x.com', 'p1', 'https://example.org'),

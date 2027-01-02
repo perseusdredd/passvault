@@ -40,5 +40,10 @@ Tracks the 27 findings from [SECURITY-REVIEW.md](./SECURITY-REVIEW.md). Updated 
 | M6.2 | Keys extractable | move to non-extractable `wrapKey`/`unwrapKey` (engine refactor — deferred to avoid destabilizing the crypto core) |
 | L3–L6, I2–I4 | field-visibility, menu clickjacking, regex DoS, manifest trim, re-key path | polish pass |
 
+## Accepted trade-offs (2027-01-02)
+
+- An unsaved editor draft stays in the memory of the open popup/window while the vault is locked, so a lock does not throw the work away. It is never written to disk and is gone when that window closes.
+- Picking a passkey from the menu under a sign-in field counts as the approval (trusted click inside PassVault's closed menu); no second consent window opens. Creating a passkey always asks in the window.
+
 ## Wired in wave 5
 - Cross-device **sync** is now called from the background: `sync.register/link/now/disable/status` RPC, a periodic `passvault-sync` alarm, post-save/delete debounced sync, and an options UI (enable, link-kit, link device, sync now). Device creds live in `chrome.storage.local` (never synced/logged). Production still needs SRP/2-secret auth + TLS in place of bearer tokens.

@@ -68,6 +68,8 @@ export interface VaultItem extends ItemMeta {
   history?: Array<{ at: number; snapshot: Sealed; /** that version's id in `lineage` */ v?: string }>;
   /** ids ("save time-random") of all versions up to and including this one, kept when the history is cleared: tells a sync whether two copies were changed apart */
   lineage?: string[];
+  /** [this version, an earlier one]: saved without changing its content (next 2FA counter, history cleared), so it can stand in for it in a merge */
+  sameAs?: [string, string];
 }
 
 export interface PasskeyRecord {

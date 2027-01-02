@@ -4,6 +4,7 @@
  * Kept dependency-free; the React hook is only imported by UI code.
  */
 import { useEffect, useState } from 'react';
+import { applyLook } from '@/lib/look';
 import { rpc } from '@/lib/rpc';
 
 export type Locale = 'tr' | 'en';
@@ -41,7 +42,7 @@ export function useLocale(): { locale: Locale; setLocale: (l: Locale) => void; r
   useEffect(() => {
     let alive = true;
     rpc('settings.get', {})
-      .then((r) => { if (alive && r?.settings) setLocaleState(normalizeLocale(r.settings.locale)); })
+      .then((r) => { if (alive && r?.settings) { setLocaleState(normalizeLocale(r.settings.locale)); applyLook(r.settings); } })
       .catch(() => { /* keep default */ })
       .finally(() => { if (alive) setReady(true); });
     return () => { alive = false; };

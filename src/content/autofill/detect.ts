@@ -353,12 +353,19 @@ function buildForm(container: Element, inputs: HTMLInputElement[]): DetectedForm
 
 /** A button that submits its form (the default type of <button>), or one that says "sign in" / "next". */
 export function isSignInButton(b: HTMLElement): boolean {
-  const { form, type, value } = b as HTMLButtonElement;
-  return (!!form && type === 'submit') || SIGN_IN_TEXT.test(norm(`${b.textContent ?? ''} ${value ?? ''} ${b.getAttribute('aria-label') ?? ''}`));
+  const { form, type } = b as HTMLButtonElement;
+  return (!!form && type === 'submit') || saysSignIn(b);
 }
+const saysSignIn = (b: HTMLElement): boolean => {
+  const text = norm(`${b.textContent ?? ''} ${(b as HTMLButtonElement).value ?? ''} ${b.getAttribute('aria-label') ?? ''}`);
+  return SIGN_IN_TEXT.test(text) && !/\b(with|ile)\b/.test(text); // "Continue with Google" is another way in
+};
 const SIGN_IN_TEXT = /\b(sign|log)[ -]?(in|on)\b|giri[sş]|oturum a[cç]|\b(continue|next|submit|devam|ileri)\b/;
 
-/** Submit guess: the form's submit control, else a button after the last input. Buttons of other forms do not count. */
+/**
+ * Submit guess: a button the page marked as submit, else one after the last input that says so. Every <button> without a
+ * type submits too, also an eye or "Continue with Google", so that alone comes last. Buttons of other forms do not count.
+ */
 export function findSubmit(container: Element, inputs: HTMLInputElement[]): HTMLElement | null {
   const buttons = [...container.querySelectorAll<HTMLElement>('button, input[type="submit"], [role="button"]')].filter((b) => {
     const { form } = b as HTMLButtonElement;
@@ -366,6 +373,6 @@ export function findSubmit(container: Element, inputs: HTMLInputElement[]): HTML
   });
   const last = inputs[inputs.length - 1];
   const after = last ? buttons.filter((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
-  return buttons.find((b) => (b as HTMLButtonElement).form && (b as HTMLButtonElement).type === 'submit')
-    ?? after.find(isSignInButton) ?? after[0] ?? buttons[0] ?? null;
+  const marked = (b: HTMLElement) => !!(b as HTMLButtonElement).form && b.getAttribute('type')?.toLowerCase() === 'submit';
+  return after.find(marked) ?? after.find(saysSignIn) ?? buttons.find(marked) ?? after.find(isSignInButton) ?? after[0] ?? buttons[0] ?? null;
 }

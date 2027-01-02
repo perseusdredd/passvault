@@ -24,7 +24,7 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
   const load = useCallback(async () => {
     const r = await call('shares.inbox', {});
     if (!r.ok) {
-      setError(r.error);
+      setError(r.error === 'inbox-failed' ? tr('inbox.failed') : r.error);
       if (isLockedError(r.error)) onLocked();
       setRows((x) => x ?? []);
       return;
@@ -34,9 +34,19 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
     setRows(list);
     setUnreadable(r.data.unreadable);
     onCount(list.length);
-  }, [onCount, onLocked]);
+  }, [onCount, onLocked, tr]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // others need this id, and a published key, before they can send anything here
+  const [myId, setMyId] = useState<string | null>(null);
+  useEffect(() => {
+    void call('account.info', {}).then((r) => {
+      if (!r.ok || !r.data.accountId) return;
+      setMyId(r.data.accountId);
+      void call('account.ensureKeypair', {});
+    });
+  }, []);
 
   const act = async (id: string, kind: 'accept' | 'dismiss') => {
     setBusyId(id);
@@ -79,6 +89,16 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
       ) : null}
       {notice ? <p className="banner" role="status">{notice}</p> : null}
       <main className="scroll">
+        {myId ? (
+          <div className="card share-row">
+            <div className="wrap">
+              <strong>{tr('inbox.myId')}</strong>
+              <p className="muted small mono wrap">{myId}</p>
+              <p className="muted small">{tr('inbox.myIdHint')}</p>
+            </div>
+            <Button size="sm" onClick={() => { void navigator.clipboard.writeText(myId).then(() => setNotice(tr('common.copied')), () => setNotice(tr('common.copyFailed'))); }}>{tr('common.copy')}</Button>
+          </div>
+        ) : null}
         {rows === null ? <p className="empty" role="status">{tr('common.loading')}</p> : null}
         {rows !== null && rows.length === 0 && !error ? <div className="empty"><InboxIcon size={28} className="empty-icon" aria-hidden="true" /><p>{tr('inbox.empty')}</p></div> : null}
         {rows !== null && rows.length > 0 ? (

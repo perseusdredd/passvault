@@ -19,6 +19,7 @@ beforeAll(async () => {
   srv = await startServer(0, {
     anonymousAccounts: false,
     serverSecret: 's',
+    rateLimits: { codesPerHour: 1000, loginsPerMin: 1000, accountsPerHour: 1000 },
     mailer: { sendCode: async (email, code) => void mails.push({ email, code }) },
   });
   url = `http://127.0.0.1:${srv.port}`;
@@ -209,6 +210,19 @@ describe('master password change on a synced device', () => {
     expect(await a.unlocksWith('new')).toBe(true);
     expect((await a.call('sync.now', {})).ok).toBe(true);
     expect(await a.opensWith('new')).toBe(true);
+  });
+
+  it('follows the server when a proxy answers 502 after the change', async () => {
+    const a = await signedUp('proxy@example.com');
+    intercept([[/rekey$/, async (go) => { await go(); return new Response('bad gateway', { status: 502 }); }]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: true });
+    expect(await a.unlocksWith('new')).toBe(true);
+    expect(await a.opensWith('new')).toBe(true);
+    // and when the server never saw it, nothing changed
+    const b = await signedUp('proxy2@example.com');
+    intercept([[/rekey$/, async () => new Response('bad gateway', { status: 502 })]]);
+    expect(await b.call('vault.changePassword', change)).toEqual({ ok: false, error: 'sync-first' });
+    expect(await b.opensWith('old')).toBe(true);
   });
 
   it('merges what another device saved in between, then changes', async () => {

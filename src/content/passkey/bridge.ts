@@ -53,17 +53,20 @@ async function handle(req: PasskeyRequest): Promise<void> {
 async function waitInMenu(req: Extract<PasskeyRequest, { kind: 'get' }>): Promise<void> {
   const base = { source: MSG_SOURCE_BRIDGE, nonce: req.nonce } as const;
   const origin = window.location.origin;
+  inMenu = req.nonce; // before the wait: the page may give up meanwhile
+  setMenuRequest(undefined);
   const first = await rpc('passkey.candidates', { options: req.options }).catch(() => null);
   if (first?.error) return post({ ...base, dir: 'res', ok: false, declined: true });
-  inMenu = req.nonce;
+  if (inMenu !== req.nonce) return;
   setMenuRequest({
     options: req.options,
     pick: (itemId) => {
+      open.add(req.nonce); // giving up closes the password window too
       void rpc('passkey.get', { origin, frame: detectFrameContext(origin), options: req.options, requestId: req.nonce, itemId }).then((res) => {
         if (!res.ok || !res.assertion) return; // password refused or window closed: the field still offers it
         if (inMenu === req.nonce) setMenuRequest(undefined);
         post({ ...base, dir: 'res', ok: true, kind: 'get', result: res.assertion as AssertionResultJSON });
-      }, () => {});
+      }, () => {}).finally(() => open.delete(req.nonce));
     },
   });
 }
@@ -72,7 +75,7 @@ let inMenu = '';
 /** requests still waiting for an answer */
 const open = new Set<string>();
 const cancel = (nonce: string): void => {
-  if (inMenu === nonce) setMenuRequest(undefined);
+  if (inMenu === nonce) { inMenu = ''; setMenuRequest(undefined); }
   if (open.delete(nonce)) void rpc('passkey.cancel', { requestId: nonce }).catch(() => {});
 };
 

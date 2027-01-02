@@ -2,12 +2,13 @@ import { AtSign, FolderPlus, Plus, QrCode, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Field as FieldModel, ItemType, Section, Uri, VaultItem } from '@core/models/item';
 import { call } from '../api';
+import { draft, type Draft } from '../draft';
 import { useI18n } from '../i18n';
 import type { StringKey } from '../strings';
 import { Button, Field, PasswordField } from '../components';
 import {
   EDITABLE_TYPES, FIELD_KINDS, fieldInputType, fieldLabelKey, isLockedError, isSecretField, newId, newItem,
-  editorGenRequest, editorKeyAction, GEN_PREFS_KEY, ibanValid, parseGenPrefs, parseTags, prepareForSave, validateItem,
+  editorGenRequest, editorKeyAction, GEN_PREFS_KEY, ibanValid, parseGenPrefs, parseTags, prepareForSave, validateItem, withoutTotpTwin,
 } from '../logic';
 
 const URI_MATCHES: Uri['match'][] = ['host', 'domain', 'startsWith', 'exact', 'regex', 'never'];
@@ -23,7 +24,7 @@ export interface ItemEditorProps {
   onLocked: () => void;
 }
 
-export function ItemEditor({ id, initialType = 'login', initialPassword, onCancel, onSaved, onLocked }: ItemEditorProps) {
+export function ItemEditor({ id, initialType = 'login', initialPassword, onCancel: cancel, onSaved: saved, onLocked }: ItemEditorProps) {
   const { tr, typeName } = useI18n();
   const fl = (label: string) => { const k = fieldLabelKey(label); return k ? tr(k as StringKey) : label; };
   const [item, setItem] = useState<VaultItem | null>(null);
@@ -32,9 +33,17 @@ export function ItemEditor({ id, initialType = 'login', initialPassword, onCance
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const stored = useRef<Uri[]>([]);
+  const initial = useRef<string | null>(null);
+  const live = useRef<Draft | null>(null);
+  const onCancel = useCallback(() => { live.current = null; cancel(); }, [cancel]);
+  const onSaved = (i: string) => { live.current = null; saved(i); };
+  useEffect(() => () => { draft.kept = live.current; }, []);
   const [aliasReady, setAliasReady] = useState(false);
   const [aliasBusy, setAliasBusy] = useState(false);
   const qrInput = useRef<HTMLInputElement>(null);
+  const form = useRef<HTMLFormElement>(null);
 
   const importQr = useCallback(async (file: Blob | undefined) => {
     if (!file) return;
@@ -75,6 +84,17 @@ export function ItemEditor({ id, initialType = 'login', initialPassword, onCance
   // Load the item (edit) or build a blank one (create).
   useEffect(() => {
     let alive = true;
+    const d = draft.kept;
+    draft.kept = null;
+    if (d && d.id === id) {
+      initial.current = d.initial;
+      stored.current = d.stored;
+      setItem(d.item);
+      setTotpInput(d.totp);
+      setTagsInput(d.tags);
+      setRestored(true);
+      return;
+    }
     void (async () => {
       if (id === null) {
         const v = await call('vaults.list', {});
@@ -100,7 +120,8 @@ export function ItemEditor({ id, initialType = 'login', initialPassword, onCance
         })),
       })));
       if (!alive) return;
-      setItem({ ...loaded, sections });
+      stored.current = loaded.uris;
+      setItem(withoutTotpTwin({ ...loaded, sections }));
       setTotpInput(loaded.totp ?? '');
       setTagsInput(loaded.tags.join(', '));
     })();
@@ -110,9 +131,9 @@ export function ItemEditor({ id, initialType = 'login', initialPassword, onCance
 
   // Ctrl+S saves, Esc cancels (a second Esc within 3 s when there are unsaved changes)
   const snapshot = item ? JSON.stringify([item, tagsInput, totpInput]) : null;
-  const initial = useRef<string | null>(null);
   useEffect(() => { if (snapshot !== null && initial.current === null) initial.current = snapshot; }, [snapshot]);
   const dirty = snapshot !== null && initial.current !== null && snapshot !== initial.current;
+  useEffect(() => { live.current = dirty && item ? { id, type: item.type, item, totp: totpInput, tags: tagsInput, initial: initial.current!, stored: stored.current } : null; });
   const [armed, setArmed] = useState(false);
   const saveRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -195,9 +216,9 @@ export function ItemEditor({ id, initialType = 'login', initialPassword, onCance
   };
 
   const save = async () => {
-    const v = validateItem(item, totpInput);
+    const v = validateItem(item, totpInput, stored.current);
     setErrors(Object.fromEntries(Object.entries(v.codes).map(([k, c]) => [k, tr(`val.${c}` as StringKey)])));
-    if (!v.ok) return;
+    if (!v.ok) { setTimeout(() => form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()); return; } // also brings it into view
     setSaving(true);
     setBanner(null);
     const toSave = prepareForSave({ ...item, tags: parseTags(tagsInput) }, totpInput, Date.now());
@@ -214,16 +235,17 @@ export function ItemEditor({ id, initialType = 'login', initialPassword, onCance
   const uriHref = item.uris[0]?.href ?? '';
 
   return (
-    <form className="screen" onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
+    <form ref={form} className="screen" onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
       <header className="bar">
         <Button variant="ghost" size="sm" onClick={onCancel}><X size={15} aria-hidden="true" />{tr('common.cancel')}</Button>
         <div className="bar-spacer" />
         <Button type="submit" variant="primary" size="sm" disabled={saving}>{saving ? tr('common.saving') : tr('common.save')}</Button>
       </header>
 
+      {banner ? <p className="banner banner-error" role="alert">{banner}</p> : null}
+      {armed ? <p className="banner" role="status">{tr('edit.escAgain')}</p> : null}
+      {restored ? <p className="banner" role="status">{tr('edit.restored')}</p> : null}
       <main className="scroll">
-        {banner ? <p className="banner banner-error" role="alert">{banner}</p> : null}
-        {armed ? <p className="banner" role="status">{tr('edit.escAgain')}</p> : null}
         <h1 className="screen-title">{isNew ? tr('edit.newItem') : tr('edit.editItem')}</h1>
 
         {isNew ? (

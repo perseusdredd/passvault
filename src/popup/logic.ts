@@ -3,7 +3,7 @@
  * TOTP countdown math, item templates and validation. No DOM, no rpc, no secrets
  * are logged here — everything is deterministic and unit-tested.
  */
-import type { Field, FieldKind, ItemMeta, ItemType, Section, VaultItem } from '@core/models/item';
+import type { Field, FieldKind, ItemMeta, ItemType, Section, Uri, VaultItem } from '@core/models/item';
 import type { GeneratorOptions } from '@/lib/rpc';
 import { foldSearch } from '@core/models/tag';
 import type { StringKey } from './strings';
@@ -451,7 +451,8 @@ export interface ValidationResult {
   codes: Record<string, ValidationCode>;
 }
 
-export function validateItem(item: VaultItem, totpInput?: string): ValidationResult {
+/** `stored`: addresses the item already has; imports bring some that are not websites (androidapp://), and the editor shows only the first. */
+export function validateItem(item: VaultItem, totpInput?: string, stored: readonly Uri[] = []): ValidationResult {
   const errors: Record<string, string> = {};
   const codes: Record<string, ValidationCode> = {};
   if (!item.title.trim()) { errors.title = 'Title is required.'; codes.title = 'title'; }
@@ -460,14 +461,23 @@ export function validateItem(item: VaultItem, totpInput?: string): ValidationRes
       if (!fl.label.trim()) { errors[`label:${fl.id}`] = 'Field name is required.'; codes[`label:${fl.id}`] = 'fieldName'; }
     }
   }
+  const known = new Set(stored.map((u) => u.href));
   for (const u of item.uris) {
-    if (u.href.trim() && safeHref(u.href) === null) { errors.uri = 'Enter a valid http(s) address.'; codes.uri = 'uri'; }
+    if (u.href.trim() && !known.has(u.href) && !(u.match === 'regex' ? isRegex(u.href) : safeHref(u.href))) { errors.uri = 'Enter a valid http(s) address.'; codes.uri = 'uri'; }
   }
   if (totpInput && totpInput.trim() && normalizeTotpInput(totpInput) === null) {
     errors.totp = 'Enter an otpauth:// link or a base32 secret.';
     codes.totp = 'totp';
   }
   return { ok: Object.keys(errors).length === 0, errors, codes };
+}
+
+const isRegex = (s: string): boolean => { try { return !!new RegExp(s); } catch { return false; } };
+
+/** Earlier imports stored the 2FA secret twice. The editor shows (and saves) only the 2FA box, so the two cannot drift apart. */
+export function withoutTotpTwin(item: VaultItem): VaultItem {
+  if (item.type !== 'login' || !item.totp) return item;
+  return { ...item, sections: item.sections.map((s) => ({ ...s, fields: s.fields.filter((f) => f.kind !== 'otp' || f.value !== item.totp) })) };
 }
 
 /** Drop empty URIs, trim title/labels/tags before saving; stamps updatedAt. */
@@ -763,6 +773,7 @@ export type SyncIndicator =
   | { kind: 'off' }
   | { kind: 'ok'; lastSyncAt: number | null }
   | { kind: 'error' }
+  | { kind: 'disabled' }
   /** the server no longer accepts this device's login (signedOut: this device left sync on purpose) */
   | { kind: 'relogin'; signedOut: boolean };
 
@@ -775,7 +786,8 @@ export function syncIndicator(
   if (status.configured && status.lastError && /\(401\)$/.test(status.lastError)) return { kind: 'relogin', signedOut: false };
   // signed out of sync on this device but the email account is still known: offer to sign back in
   if (!status.configured && accountEmail) return { kind: 'relogin', signedOut: true };
-  if (!status.enabled || !status.configured) return { kind: 'off' };
+  if (!status.configured) return { kind: 'off' };
+  if (!status.enabled) return { kind: 'disabled' };
   if (status.lastError) return { kind: 'error' };
   return { kind: 'ok', lastSyncAt: status.lastSyncAt ?? null };
 }

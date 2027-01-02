@@ -24,6 +24,8 @@ interface MenuState {
   /** when the mouse came over the menu (a finger has no such moment) */
   enteredAt: number | undefined;
   strict: boolean;
+  /** smallest devicePixelRatio at which a pick counts */
+  minScale: number;
   onPick: (item: MenuItem) => void;
   cleanup: () => void;
 }
@@ -95,6 +97,14 @@ function createHost(): { host: HTMLElement; root: ShadowRoot } {
   return { host, root };
 }
 
+/** The open dialog around `el`, also when shadow roots or slots lie between: a modal one makes everything outside it unusable. */
+function dialogAround(el: HTMLElement): Element | null {
+  for (let n: Node | null = el; n; n = (n as Element).assignedSlot ?? n.parentNode ?? (n as ShadowRoot).host ?? null) {
+    if (n instanceof HTMLDialogElement && n.open) return n;
+  }
+  return null;
+}
+
 function createRow(item: MenuItem): HTMLElement {
   const row = document.createElement('div');
   row.className = 'row';
@@ -157,6 +167,8 @@ function pick(i: number, byPointer = false): void {
   if (!s || !item) return;
   const now = performance.now();
   const since = s.seen.get(s.rows[i]!);
+  // a page can shrink everything on it (CSS zoom) until the menu is a speck under its own button
+  if (s.list.getBoundingClientRect().width < 200 || devicePixelRatio < s.minScale) return explain(s);
   // strict: the page may also move a frame around this whole document, which only the mouse notices
   const entered = s.strict && byPointer ? (s.enteredAt ??= now) : 0;
   if (since === undefined || placeOf(s.list) !== s.place || now - Math.max(since, s.placedAt, entered) < MIN_SEEN_MS) {
@@ -205,6 +217,7 @@ export function showInlineMenu(
   items: MenuItem[],
   onPick: (item: MenuItem) => void,
   strict = false,
+  minScale = 0,
 ): void {
   hideInlineMenu();
   if (!items.length) return;
@@ -258,7 +271,7 @@ export function showInlineMenu(
   window.addEventListener('resize', reposition);
 
   state = {
-    host, list, items, rows, index: -1, seen, placedAt: performance.now(), place: '', enteredAt: undefined, strict, onPick,
+    host, list, items, rows, index: -1, seen, placedAt: performance.now(), place: '', enteredAt: undefined, strict, minScale, onPick,
     cleanup: () => {
       cancelAnimationFrame(frame);
       mo.disconnect();
@@ -271,8 +284,9 @@ export function showInlineMenu(
       window.removeEventListener('resize', reposition);
     },
   };
-  // a modal dialog makes everything outside it unusable
-  (anchorEl.closest('dialog[open]') ?? document.body ?? document.documentElement).appendChild(host);
+  // a pop-up that closes on an outside click must not see clicks on the menu
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'touchstart', 'touchend']) host.addEventListener(type, (e) => e.stopPropagation());
+  (dialogAround(anchorEl) ?? document.body ?? document.documentElement).appendChild(host);
   // the top layer: an opacity, filter or transform on the page's body does not reach it
   if (typeof host.showPopover === 'function') { host.popover = 'manual'; host.showPopover(); }
   position(list, anchorEl); // needs the size, so only once it is in the page

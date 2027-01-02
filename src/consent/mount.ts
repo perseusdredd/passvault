@@ -1,4 +1,5 @@
 import type { ConsentMessage, ConsentRequest } from '@/lib/consent';
+import { applyLastLook, applyLook } from '@/lib/look';
 import { rpc } from '@/lib/rpc';
 import { DEFAULT_LOCALE, fmt, normalizeLocale, type Locale } from '@/lib/i18n';
 import { t } from './strings';
@@ -16,13 +17,15 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 async function loadLocale(): Promise<Locale> {
   try {
     const r = await rpc('settings.get', {});
-    return normalizeLocale(r?.settings?.locale);
+    applyLook(r.settings);
+    return normalizeLocale(r.settings.locale);
   } catch {
     return DEFAULT_LOCALE;
   }
 }
 
 export function mount(root: HTMLElement): void {
+  applyLastLook();
   const localeP = loadLocale();
   const id = parseRequestId(window.location.search);
   if (!id) { void localeP.then((l) => root.replaceChildren(el('p', 'pv-msg', t('invalidRequest', l)))); return; }

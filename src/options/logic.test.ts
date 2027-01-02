@@ -172,12 +172,13 @@ describe('options i18n', () => {
 
 describe('change master password', () => {
   it('validates', () => {
-    expect(validateChangePassword({ oldPassword: 'a', newPassword: 'b', confirm: 'b' })).toEqual({});
+    expect(validateChangePassword({ oldPassword: 'a', newPassword: 'ten letters', confirm: 'ten letters' })).toEqual({});
+    expect(validateChangePassword({ oldPassword: 'a', newPassword: 'b', confirm: 'b' })).toEqual({ newPassword: 'pwShort' });
     expect(validateChangePassword({ oldPassword: '', newPassword: '', confirm: '' })).toEqual({
       oldPassword: 'pwOldRequired', newPassword: 'pwNewRequired',
     });
     expect(validateChangePassword({ oldPassword: 'a', newPassword: 'b', confirm: 'c' }).confirm).toBe('pwMismatch');
-    expect(validateChangePassword({ oldPassword: 'a', newPassword: 'a', confirm: 'a' }).newPassword).toBe('pwSame');
+    expect(validateChangePassword({ oldPassword: 'same as new', newPassword: 'same as new', confirm: 'same as new' }).newPassword).toBe('pwSame');
   });
   it('strength buckets', () => {
     expect(passwordStrength('')).toBe('empty');
@@ -236,7 +237,7 @@ describe('parseImportFile: 2FA QR images', () => {
     ]);
     const fields = r.items[0]!.sections[0]!.fields;
     expect(fields.find((f) => f.kind === 'text')?.value).toBe('alice');
-    expect(fields.find((f) => f.kind === 'otp')?.concealed).toBe(true);
+    expect(fields.some((f) => f.kind === 'otp')).toBe(false);
     expect(r.items[0]!.uris).toEqual([]);
   });
   it('maps decoder failures and detects images by extension too', async () => {

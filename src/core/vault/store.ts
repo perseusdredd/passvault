@@ -956,7 +956,7 @@ export class PassVaultStore implements VaultStore {
   /**
    * Change one item from its current state, with no other save or sync merge in between. `fn` returns the new
    * item (files included), or null for no change. Resolves false when there was no such item or no change.
-   * `noHistory`: for changes nobody would go back to; they must not push older passwords out of the history.
+   * `noHistory`: for the next 2FA counter only, a change nobody would go back to; they must not push older passwords out of the history.
    */
   updateItem(id: string, fn: (cur: VaultItem) => VaultItem | null, opts: { noHistory?: boolean } = {}): Promise<boolean> {
     return this.exclusive(async () => {
@@ -1017,10 +1017,10 @@ export class PassVaultStore implements VaultStore {
     const stored = from && this.blob?.items.find((i) => i.id === item.id);
     if (!from || !stored) return item;
     const cur = await this.openItem(stored);
-    const snap = ownId(cur) === from ? undefined : cur.history?.find((h) => histId(h) === from);
-    if (!snap) return item;
+    if (ownId(cur) === from) return item;
     const ik = await cryptoEngine.unwrapKey(this.vaultKey(stored.vaultId), stored.wrappedItemKey, wrapItemAad(stored.vaultId, item.id));
-    return mergeCopies(item, cur, await this.openSnapshot(ik, item.id, snap.snapshot));
+    const base = await this.versionOf([cur], [from], ik);
+    return base ? mergeCopies(item, cur, base) : item;
   }
 
   private async writeItem(d: Draft, item: VaultItem, opts: { dropHistory?: boolean; noHistory?: boolean | undefined; files?: boolean } = {}): Promise<string> {
@@ -1047,7 +1047,7 @@ export class PassVaultStore implements VaultStore {
       let history = opts.dropHistory ? [] : prior?.history ?? item.history ?? [];
       if (prior && !opts.dropHistory && !opts.noHistory) history = [...history, await this.snapshot(itemKey, prior)].slice(-this.maxHistory);
 
-      const { lineage: _l, attachments, ...content } = item;
+      const { lineage: _l, sameAs: _s, attachments, ...content } = item;
       const next: VaultItem = {
         ...content,
         id,
@@ -1057,6 +1057,7 @@ export class PassVaultStore implements VaultStore {
         history,
       };
       next.lineage = [...(prior ? [...lineageOf(prior), ownId(prior)] : []), versionId(next.updatedAt)].slice(-MAX_LINEAGE);
+      if (prior && (opts.noHistory || opts.dropHistory)) next.sameAs = [ownId(next), prior.sameAs?.[0] === ownId(prior) ? prior.sameAs[1] : ownId(prior)];
       const files = prior && !opts.files ? prior.attachments : attachments;
       if (files?.length) next.attachments = files;
 
@@ -1217,6 +1218,26 @@ export class PassVaultStore implements VaultStore {
     }
   }
 
+  /** The content of the first of `ids` that can still be found: in a history, or in a later version with the same content. */
+  private async versionOf(copies: VaultItem[], ids: string[], ik: RawKey): Promise<VaultItem | null> {
+    const snaps = copies.flatMap((i) => i.history ?? []);
+    const open = (h: (typeof snaps)[number]) => this.openSnapshot(ik, copies[0]!.id, h.snapshot).catch(() => null);
+    let alike: Map<string, VaultItem> | undefined;
+    for (const v of ids) {
+      const direct = snaps.find((h) => histId(h) === v);
+      const found = direct && (await open(direct));
+      if (found) return found;
+      if (!alike) {
+        alike = new Map();
+        for (const h of snaps) { const s = await open(h); if (s?.sameAs?.[0] === histId(h)) alike.set(s.sameAs[1], s); }
+        for (const i of copies) if (i.sameAs?.[0] === ownId(i)) alike.set(i.sameAs[1], i);
+      }
+      const other = alike.get(v);
+      if (other) return other;
+    }
+    return null;
+  }
+
   /**
    * One item out of two copies that were changed apart. The newer copy wins, gets what only the older one changed,
    * and both stay in the history, so no edit is lost without a trace. Its new save time makes it a descendant of both.
@@ -1225,14 +1246,8 @@ export class PassVaultStore implements VaultStore {
     const [wl, ll] = [lineageOf(win), lineageOf(lose)];
     const common = wl.filter((at) => ll.includes(at));
     const snaps = [...(win.history ?? []), ...(lose.history ?? [])];
-    let base: VaultItem | null = null;
-    for (const v of common.reverse()) {
-      const s = snaps.find((h) => histId(h) === v);
-      if (!s) continue;
-      base = await this.openSnapshot(ik, win.id, s.snapshot).catch(() => null);
-      break;
-    }
-    const merged = mergeCopies(win, lose, base);
+    const merged = mergeCopies(win, lose, await this.versionOf([win, lose], common.reverse(), ik));
+    delete merged.sameAs;
     // a version one side knows of but no longer holds was cleared there ("delete history"): do not bring it back
     const cleared = (line: string[], i: VaultItem) => new Set(line.filter((v) => !i.history?.some((h) => histId(h) === v)));
     const [wc, lc] = [cleared(wl, win), cleared(ll, lose)];
@@ -1368,7 +1383,8 @@ export class PassVaultStore implements VaultStore {
       d.blob.items = d.blob.items.filter((i) => !gone.has(i.id));
       d.blob.tombstones = [...tombs.values()];
       // adopt the account share keypair from a remote that has one when we have none
-      if (!blob.accountPrivateKey && remote.accountPrivateKey && remote.accountPublicKey) {
+      // two devices that made one each at the same moment settle on the same one
+      if (remote.accountPrivateKey && remote.accountPublicKey && (!blob.accountPublicKey || remote.accountPublicKey < blob.accountPublicKey)) {
         let adopt = false;
         try {
           // H-A2: the plaintext public key must be the public half of the sealed private key
@@ -1388,7 +1404,7 @@ export class PassVaultStore implements VaultStore {
       ahead ||= d.blob.items.some((i) => !same.has(i.id))
         || [...tombs.values()].some((t) => (theirTombs.get(t.id) ?? -1) < t.ver)
         || d.blob.vaults.some((v) => !remoteKeys.has(v.meta.id))
-        || (!!d.blob.accountPrivateKey && !remote.accountPrivateKey)
+        || (!!d.blob.accountPrivateKey && d.blob.accountPublicKey !== remote.accountPublicKey)
         || (!!d.blob.aliasApiKey && !remote.aliasApiKey);
       await this.commit(d, g);
       this.warnings = warnings;

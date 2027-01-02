@@ -1,6 +1,6 @@
 /* Phone layout on top of desktop.css. Loaded after it, so these win. */
 html, body { background: var(--bg); overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
-body { min-width: 0; }
+html body { min-width: 0; } /* the popup's own rule loads later */
 #app .app, #app .screen { height: 100dvh; }
 #app .app { padding-top: env(safe-area-inset-top, 0px); padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); box-sizing: border-box; }
 /* iOS zooms into any focused field under 16px */

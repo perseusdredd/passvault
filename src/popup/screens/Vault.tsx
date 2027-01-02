@@ -12,6 +12,8 @@ import type { SortBy } from '../logic';
 import { escTarget, focusKind, moveSelection, primaryCopyField, shortcutFor, usernameFieldId } from '../shortcuts';
 import { ItemList } from './ItemList';
 import { ItemDetail } from './ItemDetail';
+import { draft } from '../draft';
+import type { OnlineResult } from './Watchtower';
 import { lazyNamed } from '../lazy';
 
 // Screens off the first-render path load on demand (task 22: smaller popup open cost).
@@ -47,7 +49,7 @@ type View =
 
 export function VaultScreen({ onLocked }: { onLocked: () => void }) {
   const { tr, typeName, ago } = useI18n();
-  const [view, setView] = useState<View>({ name: 'list' });
+  const [view, setView] = useState<View>(() => { const d = draft.kept; return d ? { name: 'edit', id: d.id, type: d.type } : { name: 'list' }; });
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<ItemType | 'all'>('all');
   const [items, setItems] = useState<ItemMeta[]>([]);
@@ -65,6 +67,7 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
   const [wtCount, setWtCount] = useState(0);
   const [genHistory, setGenHistory] = useState<string[]>([]); // memory only, dropped on lock
   const seq = useRef(0);
+  const lastOnline = useRef<OnlineResult | null>(null);
   const [sel, setSel] = useState(-1); // keyboard selection in display order
   const [help, setHelp] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -77,10 +80,11 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
   const titleOf = useCallback((id: string) => items.find((i) => i.id === id)?.title ?? id, [items]);
 
   const [shownQuery, setShownQuery] = useState(''); // text of the search the list currently shows
+  const [hits, setHits] = useState<ReadonlySet<string> | null>(null); // what that search found; `items` stays the whole vault
   const load = useCallback(async (q: string) => {
     const mine = ++seq.current;
     setLoading(true);
-    const r = await call('items.list', q.trim() ? { query: q.trim() } : {});
+    const [r, found] = await Promise.all([call('items.list', {}), q.trim() ? call('items.list', { query: q.trim() }) : null]);
     if (mine !== seq.current) return; // a newer request superseded this one
     setLoading(false);
     if (!r.ok) {
@@ -90,6 +94,7 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
     }
     setError(null);
     setItems(r.data.items);
+    setHits(found?.ok ? new Set(found.data.items.map((i) => i.id)) : null);
     setShownQuery(q);
   }, [onLocked]);
 
@@ -132,6 +137,10 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
     ch.onmessage = () => { reload.current(); void readSync(); };
     return () => ch.close();
   }, [readSync]);
+  // items can only be sent to an account that has published its key
+  useEffect(() => {
+    if (syncInfo.status?.lastSyncAt !== undefined) void call('account.ensureKeypair', { ifChanged: true });
+  }, [syncInfo.status?.lastSyncAt]);
   const startRelogin = async () => {
     await call('account.signOutSync', {}); // the dropped login is useless; the local vault stays
     setView({ name: 'relogin' });
@@ -168,12 +177,12 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
 
   // Display order of the list, what the arrows walk: A-Z keeps favorites first; other sorts are flat.
   const order = useMemo(() => {
-    const shown = filterItems(items, {
+    const shown = filterItems(hits ? items.filter((i) => hits.has(i.id)) : items, {
       type: sType ?? typeFilter, favoritesOnly: favOnly || !!sFav, tag: sTag ?? tagOn, archivedOnly: archOnly || !!sArch, otpOnly: !!sOtp,
     });
     return sort === 'title' ? groupItems(shown, 'alpha', siteIds).flatMap((g) => g.items) : sortItems(shown, sort, used);
-  // only the filter tokens, not the search text: the text reaches the list through `items` after the debounced load
-  }, [items, typeFilter, favOnly, tagOn, archOnly, sType, sTag, sFav, sArch, sOtp, sort, used, siteIds]);
+  // only the filter tokens, not the search text: the text reaches the list through `hits` after the debounced load
+  }, [items, hits, typeFilter, favOnly, tagOn, archOnly, sType, sTag, sFav, sArch, sOtp, sort, used, siteIds]);
   const searchFiltered = !!(sType || sTag || sFav || sArch || sOtp);
 
   // Extension popup: the logins of the tab it was opened on go first. Desktop/web have no tabs.
@@ -191,7 +200,9 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
   const orderKey = order.map((i) => i.id).join('\n');
   useEffect(() => { setSel(-1); }, [orderKey]);
   // With a query and no explicit selection, Enter acts on the top hit.
-  const active = sel >= 0 && sel < order.length ? sel : query.trim() && order.length ? 0 : -1;
+  // The list follows the text with a delay: until then it shows something else, and Enter waits for the right one.
+  const stale = shownQuery !== search.text;
+  const active = sel >= 0 && sel < order.length ? sel : query.trim() && order.length && !stale ? 0 : -1;
   const selected = active >= 0 ? order[active] ?? null : null;
 
   useEffect(() => {
@@ -242,6 +253,29 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
     setNotice(await copyText(r.data.code) ? clearsHint(tr('keys.totpCopied', { title })) : tr('common.copyFailed'));
   }, [onLocked, tr, touch]);
 
+  const act = useCallback((action: string, it: ItemMeta) => {
+    if (action === 'open') openItem(it.id);
+    else if (action === 'copyTotp') void copyTotp(it);
+    else if (action === 'copyUser') void copyUser(it);
+    else void copyPassword(it);
+  }, [openItem, copyTotp, copyUser, copyPassword]);
+  const [queued, setQueued] = useState<string | null>(null);
+  useEffect(() => { setQueued(null); }, [query]);
+  useEffect(() => {
+    if (!queued || stale) return;
+    setQueued(null);
+    if (selected) act(queued, selected);
+  }, [queued, stale, selected, act]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); setMenu(false); } };
+    const onDown = (e: PointerEvent) => { if (!(e.target as Element).closest('.menu-wrap')) setMenu(false); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onDown);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('pointerdown', onDown); };
+  }, [menu]);
+
   const onList = view.name === 'list' && !menu;
   useEffect(() => {
     if (!onList) return;
@@ -265,15 +299,15 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
       } else if (action === 'lock') {
         void lock();
       } else if (selected) {
-        if (action === 'open') openItem(selected.id);
-        else if (action === 'copyTotp') void copyTotp(selected);
-        else if (action === 'copyUser') void copyUser(selected);
-        else void copyPassword(selected);
+        act(action, selected);
+      } else if (stale) {
+        setQueued(action);
+        void load(search.text);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onList, help, active, order, selected, copyPassword, copyTotp, copyUser, openItem, lock]);
+  }, [onList, help, active, order, selected, act, stale, load, search.text, lock]);
   // Esc steps back from the sub-screens (not from text fields, not when a screen already used the key)
   useEffect(() => {
     const target = escTarget(view.name);
@@ -308,7 +342,7 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
     return <InboxScreen onBack={() => setView({ name: 'list' })} onCount={setInboxCount} onAccepted={refresh} onLocked={onLocked} />;
   }
   if (view.name === 'watchtower') {
-    return <Watchtower onBack={() => setView({ name: 'list' })} onOpen={openFromWatchtower} onLocked={onLocked} onCount={setWtCount} titleOf={titleOf} onChanged={refresh} />;
+    return <Watchtower onBack={() => setView({ name: 'list' })} onOpen={openFromWatchtower} onLocked={onLocked} onCount={setWtCount} titleOf={titleOf} onChanged={refresh} lastOnline={lastOnline} />;
   }
   if (view.name === 'relogin') {
     const back = () => { setView({ name: 'list' }); void readSync(); };
@@ -411,6 +445,8 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
           <span>{tr(sync.signedOut ? 'sync.signedOutBanner' : 'sync.reloginBanner')}</span>
           <Button size="sm" onClick={() => { void startRelogin(); }}>{tr('sync.reloginBtn')}</Button>
         </div>
+      ) : sync.kind === 'disabled' ? (
+        <div className="sync-line sync-error"><span>{tr('sync.disabled')}</span></div>
       ) : sync.kind !== 'off' ? (
         <div className={sync.kind === 'error' && !syncing ? 'sync-line sync-error' : 'sync-line'}>
           <span>{syncing ? tr('sync.syncing') : sync.kind === 'error' ? tr('sync.failed') : sync.lastSyncAt ? tr('sync.ok', { ago: ago(sync.lastSyncAt, Date.now()) }) : tr('sync.never')}</span>

@@ -206,7 +206,7 @@ describe('Apple Passwords and Firefox CSV', () => {
     expect(items[1]!.totp).toBeUndefined();
     const f = items[0]!.sections.flatMap((s) => s.fields);
     expect(f.find((x) => x.kind === 'password')?.value).toBe('gh-pw');
-    expect(f.find((x) => x.kind === 'otp')?.concealed).toBe(true);
+    expect(f.some((x) => x.kind === 'otp')).toBe(false); // kept once, in item.totp
   });
 
   it('imports Firefox rows titled by host and skips browser-internal entries', () => {

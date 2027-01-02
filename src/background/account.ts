@@ -212,14 +212,12 @@ export function createAccount(deps: Deps) {
       const client = new SyncClient(deps.fetchFn);
       client.configure({ serverUrl: a.serverUrl, accountId: a.accountId, token });
       const body = { kdf: blob.kdf, authKey, blob: JSON.stringify(blob), version };
-      let r: Response;
-      try {
-        r = await post(a.serverUrl, `/v1/accounts/${encodeURIComponent(a.accountId)}/rekey`, body, token);
-      } catch (e) {
-        // the answer got lost: the server copy tells whether the change was made
+      const r = await post(a.serverUrl, `/v1/accounts/${encodeURIComponent(a.accountId)}/rekey`, body, token).catch(() => null);
+      if (!r || r.status >= 500) {
+        // the answer got lost, or a proxy answered for the server: the server copy tells whether the change was made
         const now = await client.pull().catch(() => { throw new Error('rekey-unknown'); });
         if (now?.blob.kdf.salt === blob.kdf.salt) return;
-        throw e;
+        throw new Error('rekey not made');
       }
       if (r.status === 404) throw new Error('server-old');
       if (!r.ok) throw new Error(`rekey refused (${r.status})`);

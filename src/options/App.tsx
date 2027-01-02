@@ -6,6 +6,7 @@ import { AutostartToggle } from './components/AutostartToggle';
 import { HotkeyField } from './components/HotkeyField';
 import { ArrowDownUp, AtSign, UserRound, Palette, RefreshCw, Shield, Tag, Vault as VaultIcon, WandSparkles } from 'lucide-react';
 import logo from '@/assets/logo.png';
+import { applyLook } from '@/lib/look';
 import { rpc } from '@/lib/rpc';
 import { useLocale, type Locale } from '@/lib/i18n';
 import type { Settings } from '@core/models/settings';
@@ -75,11 +76,8 @@ export function App(_props: AppProps) {
 
   // Theme and language: reflect on <html> so CSS tokens switch.
   useEffect(() => {
-    const el = document.documentElement;
-    if (s.theme === 'system') el.removeAttribute('data-theme');
-    else el.setAttribute('data-theme', s.theme);
-    el.lang = locale;
-  }, [s.theme, locale]);
+    if (state.loaded) applyLook({ theme: s.theme, locale });
+  }, [state.loaded, s.theme, locale]);
 
   /** Apply a change locally, then persist the diff. Invalid sync config is not persisted. */
   const change = (action: FormAction) => {

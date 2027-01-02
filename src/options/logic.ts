@@ -331,7 +331,7 @@ export function typeCountsText(locale: 'tr' | 'en', byType: ImportPreview['byTyp
 // ------------------------------------------------------- change master password
 
 export interface ChangePwInput { oldPassword: string; newPassword: string; confirm: string }
-export type ChangePwErrorKey = 'pwOldRequired' | 'pwNewRequired' | 'pwMismatch' | 'pwSame';
+export type ChangePwErrorKey = 'pwOldRequired' | 'pwNewRequired' | 'pwShort' | 'pwMismatch' | 'pwSame';
 export type ChangePwErrors = Partial<Record<'oldPassword' | 'newPassword' | 'confirm', ChangePwErrorKey>>;
 
 /** Validate the change-password form. Passwords are not trimmed (spaces are legal). */
@@ -339,7 +339,8 @@ export function validateChangePassword(f: ChangePwInput): ChangePwErrors {
   const e: ChangePwErrors = {};
   if (f.oldPassword === '') e.oldPassword = 'pwOldRequired';
   if (f.newPassword === '') e.newPassword = 'pwNewRequired';
-  else if (f.oldPassword !== '' && f.newPassword === f.oldPassword) e.newPassword = 'pwSame';
+  else if (f.newPassword.length < 10) e.newPassword = 'pwShort'; // as when creating a vault
+  else if (f.newPassword === f.oldPassword) e.newPassword = 'pwSame';
   if (f.newPassword !== f.confirm) e.confirm = 'pwMismatch';
   return e;
 }
