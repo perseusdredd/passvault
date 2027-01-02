@@ -344,6 +344,30 @@ describe('background handlers via dispatch', () => {
       await (globalThis as any).chrome.storage.local.remove('pv:sync');
       expect(await call('items.import', { items: [big(4)] })).toEqual({ imported: 1, skipped: 0 });
     });
+    it('the same file again adds no second copy; once there is room it brings the files that were left out', async () => {
+      const { call, store } = ctx;
+      await call('vault.create', { masterPassword: 'm' });
+      const big = (n: number) => ({ ...item(), title: `Scan ${n}`, attachments: [{ id: `f${n}`, name: 'scan.pdf', mime: 'application/pdf', size: 3_300_000, dataB64: 'A'.repeat(4_400_000), createdAt: 1 }] });
+      await (globalThis as any).chrome.storage.local.set({ 'pv:sync': { serverUrl: 'http://localhost:1', accountId: 'a', token: 't' } });
+      const file = [big(1), big(2), big(3)];
+      await call('items.import', { items: file });
+      expect(await call('items.import', { items: file })).toEqual({ imported: 0, skipped: 3, filesLeft: ['Scan 3: scan.pdf'] });
+      await (globalThis as any).chrome.storage.local.remove('pv:sync');
+      expect(await call('items.import', { items: file })).toEqual({ imported: 1, skipped: 2 });
+      const all = await Promise.all((await store.listItems()).map((m) => store.getItem(m.id)));
+      expect(all.map((i) => [i!.title, i!.attachments?.length]).sort()).toEqual([['Scan 1', 1], ['Scan 2', 1], ['Scan 3', 1]]);
+    });
+    it('files do not take the room of the items that follow them', async () => {
+      const { call, store } = ctx;
+      await call('vault.create', { masterPassword: 'm' });
+      await (globalThis as any).chrome.storage.local.set({ 'pv:sync': { serverUrl: 'http://localhost:1', accountId: 'a', token: 't' } });
+      const big = (n: number, len: number) => ({ ...item(), title: `Scan ${n}`, attachments: [{ id: `f${n}`, name: 'scan.pdf', mime: 'application/pdf', size: (len / 4) * 3, dataB64: 'A'.repeat(len), createdAt: 1 }] });
+      const notes = Array.from({ length: 30 }, (_, n) => ({ ...item(), title: `Note ${n}`, notes: 'x'.repeat(60_000) }));
+      const r = await call('items.import', { items: [big(1, 4_400_000), big(2, 4_400_000), big(3, 2_800_000), ...notes] });
+      expect(r).toEqual({ imported: 33, skipped: 0, filesLeft: ['Scan 3: scan.pdf'] });
+      expect(pushBody((await store.exportBlob())!).length).toBeLessThan(MAX_PUSH_CHARS);
+      await (globalThis as any).chrome.storage.local.remove('pv:sync');
+    });
   });
 
   describe('import/save trust (M8)', () => {

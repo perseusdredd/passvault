@@ -1097,34 +1097,54 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       // items already in the vault (or earlier in this file) with identical content are skipped:
       // importing the same export twice adds nothing. Keys hold secrets and stay in this worker.
       const seen = new Set<string>();
+      const stored = new Map<string, string>();
       for (const m of await store.listItems()) {
         const it = await store.getItem(m.id);
-        if (it && !it.trashed) seen.add(contentKey(it));
+        if (!it || it.trashed) continue;
+        seen.add(contentKey(it));
+        stored.set(contentKey(it), it.id);
       }
       let skipped = 0;
+      let completed = 0;
       const fresh: VaultItem[] = [];
       // a vault over the server's limit would stop syncing altogether: files that do not fit stay out
       const filesLeft: string[] = [];
       let room = (await syncCreds()) ? MAX_PUSH_CHARS - pushBody((await store.exportBlob())!).length : Infinity;
       // of two identical copies in the file, the one in use counts, not the archived or deleted one
       const hidden = (i: VaultItem) => Number(!!i.archived || !!i.trashed);
-      for (let raw of [...items].sort((a, b) => hidden(a) - hidden(b))) {
+      const sealedSize = (v: unknown) => (JSON.stringify(v).length * 4) / 3; // sealed: base64 again
+      const bare = (i: VaultItem): VaultItem => ({ ...i, attachments: [] });
+      const wanted: VaultItem[] = [];
+      for (const raw of [...items].sort((a, b) => hidden(a) - hidden(b))) {
         const key = contentKey(raw);
         if (seen.has(key)) { skipped++; continue; }
         seen.add(key);
-        // M8: fresh id; drop caller-supplied history and timestamps.
+        wanted.push(raw);
+        room -= sealedSize(bare(raw)) + 1000; // plus keys and list entry; the items come first, files get what is left
+      }
+      for (let raw of wanted) {
         const files = raw.attachments ?? [];
-        const sealedSize = (i: VaultItem) => (JSON.stringify(i).length * 4) / 3 + 1000; // sealed: base64 again, plus keys and list entry
-        if (files.length && sealedSize(raw) > room) {
-          filesLeft.push(...files.map((a) => `${raw.title}: ${a.name}`));
-          raw = { ...raw, attachments: [] };
+        if (files.length) {
+          const bareKey = contentKey(bare(raw));
+          if (sealedSize(files) > room) {
+            filesLeft.push(...files.map((a) => `${raw.title}: ${a.name}`));
+            if (seen.has(bareKey)) { skipped++; continue; } // an earlier import already left them out
+            seen.add(bareKey);
+            raw = bare(raw);
+          } else {
+            room -= sealedSize(files);
+            // the copy whose files were left out before gets them now
+            const id = stored.get(bareKey);
+            stored.delete(bareKey);
+            if (id && await store.updateItem(id, (cur) => (cur.attachments?.length ? null : { ...cur, attachments: files }))) { completed++; continue; }
+          }
         }
-        room -= sealedSize(raw);
+        // M8: fresh id; drop caller-supplied history and timestamps.
         const { history: _h, createdAt: _c, updatedAt: _u, ...rest } = raw;
         const ts = Date.now();
         fresh.push({ ...rest, tags: parseTags(raw.tags), id: crypto.randomUUID(), vaultId, createdAt: ts, updatedAt: ts });
       }
-      const imported = (await store.saveItems(fresh)).length; // one storage write for the whole file
+      const imported = completed + (await store.saveItems(fresh)).length; // one storage write for all new items
       if (imported) sync.schedule();
       return { imported, skipped, ...(filesLeft.length ? { filesLeft } : {}) };
     },

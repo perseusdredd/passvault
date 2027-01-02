@@ -213,6 +213,7 @@ struct ImportExportView: View {
                                 self.preview = nil
                                 model.changed()
                                 model.show(done.text)
+                                error = done.left // stays on screen: which files are still missing
                             }
                         }.disabled(busy)
                     }

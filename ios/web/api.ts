@@ -469,7 +469,7 @@ export function createApi() {
     'ui.importConfirm': async () => {
       const { imported, skipped, filesLeft } = await send('items.import', { items: pendingImport ?? [] });
       pendingImport = null;
-      return { text: `${imported} ${tr('imported')}${skipped ? ` · ${skipped} ${tr('importSkipped')}` : ''}${filesLeft ? ` · ${tr('syncFullLeft')}: ${filesLeft.join(', ')}` : ''}` };
+      return { text: `${imported} ${tr('imported')}${skipped ? ` · ${skipped} ${tr('importSkipped')}` : ''}`, ...(filesLeft ? { left: `${tr('syncFullLeft')}: ${filesLeft.join(', ')}` } : {}) };
     },
     'ui.importCancel': async () => { pendingImport = null; lockedImport = null; return {}; },
     'ui.export': async ({ format, password }: { format: 'json' | 'csv' | 'encrypted'; password?: string }) => {

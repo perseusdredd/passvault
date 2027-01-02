@@ -194,7 +194,7 @@ private struct AliasView: View {
     var body: some View {
         Form {
             Section {
-                Picker(model.t("aliasProvider"), selection: Binding { model.settings?.aliasProvider ?? "none" } set: { next in Task { await model.update(["aliasProvider": next]) } }) {
+                Picker(model.t("aliasProvider"), selection: Binding { model.settings?.aliasProvider ?? "none" } set: { next in Task { await model.update(["aliasProvider": next]); await refresh() } }) {
                     Text(model.t("aliasNone")).tag("none")
                     Text("SimpleLogin").tag("simplelogin")
                     Text("addy.io").tag("addy")

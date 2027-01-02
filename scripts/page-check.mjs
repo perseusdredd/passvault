@@ -48,6 +48,10 @@ const PAGES = {
   '/signup': '<form onsubmit="window.eye=1;return false"><input name=username id=u><input type=password id=p><button type=button onclick="window.sent=[u.value,p.value]">Giriş Yap</button><button>Kayıt Ol</button></form>',
   '/onebig': '<form onsubmit="window.eye=1;return false"><input name=q><input type=submit value=Ara><input name=username id=u><input type=password id=p><button type=button onclick="window.sent=[u.value,p.value]">Giriş Yap</button></form>',
   '/remember': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button type=submit>Giriş Yap</button><label><input type=checkbox name=remember>Beni hatırla</label><button type=submit onclick="window.eye=1;return false">Üye Ol</button></form>',
+  '/qr': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button type=button onclick="window.eye=1;return false">QR kodla giriş yap</button><button>Giriş yap</button></form>',
+  '/cant': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><div role=button onclick="window.eye=1;return false">Can\'t log in?</div><button>Gönder</button></form>',
+  '/forgot': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button onclick="window.eye=1;return false">Kennwort neu</button><label><input type=checkbox name=remember>Angemeldet bleiben</label><button>Anmelden</button></form>',
+  '/join': '<form onsubmit="return false"><input name=username id=u><input type=password id=p><button>Kayıt ol</button><button type=button>Giriş yap</button></form>',
   '/zoom8': `<style>html{zoom:.8}</style>${LOGIN}`,
   '/google': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><button onclick="window.eye=1;return false">Continue with Google</button><input name=username id=u><input type=password id=p><button>Sign in</button></form>',
   '/dialogshadow': `<dialog id=d><div id=h></div></dialog><script>h.attachShadow({mode:"open"}).innerHTML=\`${LOGIN}\`;d.showModal()</script>`,
@@ -279,7 +283,7 @@ const checks = {
   },
   'submit after autofill presses the right button': async (t) => {
     await rpc('settings.set', { patch: { autofillSubmit: true } });
-    for (const path of ['eye', 'loose', 'eye2', 'google', 'verify', 'signup', 'onebig', 'remember']) {
+    for (const path of ['eye', 'loose', 'eye2', 'google', 'verify', 'signup', 'onebig', 'remember', 'qr', 'cant', 'forgot']) {
       const p = await open(`${site}/${path}`);
       await p.click('#u');
       await p.pickRow('#u');
@@ -287,6 +291,13 @@ const checks = {
       await p.close();
     }
     await rpc('settings.set', { patch: { autofillSubmit: false } });
+  },
+  'a sign-up form with a way to the sign-in page below it offers no saved login': async (t) => {
+    const p = await open(`${site}/join`);
+    await p.click('#u');
+    await sleep(800);
+    t.equal(await p.menu(), false);
+    await p.close();
   },
   'a loading layer over the form does not stop the save prompt': async (t) => {
     const p = await open(`${site}/overlay`);

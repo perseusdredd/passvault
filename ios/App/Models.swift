@@ -36,7 +36,7 @@ struct Unlocked: Decodable { let failed: Int }
 struct Created: Decodable { let ok: Bool; let secretKey: String }
 struct Enabled: Decodable { let enabled: Bool }
 struct Outcome: Decodable { let ok: Bool; let error: String? }
-struct Message: Decodable { let text: String }
+struct Message: Decodable { let text: String; let left: String? }
 struct NewID: Decodable { let id: String }
 
 struct Row: Decodable, Identifiable, Hashable {

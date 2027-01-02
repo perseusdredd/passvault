@@ -156,6 +156,22 @@ describe('SyncClient + server', () => {
     expect((await a.listItems()).map((i) => i.title).sort()).toEqual(['local', 'one', 'race']);
   });
 
+  it('an item saved while an idle sync waits for the server is uploaded by the next one', async () => {
+    const { a } = await twoDevices();
+    const { creds } = await linkedClients();
+    let save = false;
+    const c = new SyncClient(async (input, init) => {
+      const res = await fetch(input, init);
+      if (save && res.status === 304) { save = false; await a.saveItem(login('meanwhile')); }
+      return res;
+    });
+    c.configure({ serverUrl: base, ...creds });
+    await c.sync(a);
+    save = true;
+    const pushed = [(await c.sync(a)).pushed, (await c.sync(a)).pushed];
+    expect([save, pushed.filter(Boolean).length]).toEqual([false, 1]);
+  });
+
   /** counts what crosses the wire; `old` hides the etag, like a server that does not know it yet */
   const counting = (creds: { accountId: string; token: string }, old = false) => {
     const n = { full: 0, same: 0, put: 0 };

@@ -40,11 +40,14 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
 
   // others need this id, and a published key, before they can send anything here
   const [myId, setMyId] = useState<string | null>(null);
+  const [notReady, setNotReady] = useState<'inbox.syncOff' | 'inbox.notReady' | null>(null);
   useEffect(() => {
     void call('account.info', {}).then((r) => {
       if (!r.ok || !r.data.accountId) return;
       setMyId(r.data.accountId);
-      void call('account.ensureKeypair', {});
+      void call('account.ensureKeypair', {}).then((k) => {
+        if (k.ok && !k.data.ok) setNotReady(k.data.error === 'sync-off' ? 'inbox.syncOff' : 'inbox.notReady');
+      });
     });
   }, []);
 
@@ -94,7 +97,7 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
             <div className="wrap">
               <strong>{tr('inbox.myId')}</strong>
               <p className="muted small mono wrap">{myId}</p>
-              <p className="muted small">{tr('inbox.myIdHint')}</p>
+              <p className="muted small">{tr(notReady ?? 'inbox.myIdHint')}</p>
             </div>
             <Button size="sm" onClick={() => { void navigator.clipboard.writeText(myId).then(() => setNotice(tr('common.copied')), () => setNotice(tr('common.copyFailed'))); }}>{tr('common.copy')}</Button>
           </div>

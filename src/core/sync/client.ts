@@ -108,9 +108,10 @@ export class SyncClient {
   async sync(store: VaultStore): Promise<SyncResult> {
     let merged = false;
     for (const retried of [false, true]) {
-      const before = canonical(await store.exportBlob());
-      const changed = before !== this.last?.local;
       const remote = await this.pull(this.last?.etag);
+      // read after the pull: a save made while waiting for the server counts too
+      const held = await store.exportBlob();
+      const changed = canonical(held) !== this.last?.local;
       let ahead = true;
       if (remote === 'same') ahead = changed;
       else if (remote) {
@@ -119,7 +120,7 @@ export class SyncClient {
         merged = true;
       }
       const at = remote === 'same' ? this.last! : { version: remote?.version ?? 0, etag: remote?.etag };
-      const local = await store.exportBlob();
+      const local = remote === 'same' ? held : await store.exportBlob();
       if (!local || !ahead) {
         this.last = { ...at, local: canonical(local) };
         return { action: merged ? 'pulled' : 'noop', version: at.version, merged, pushed: false, retried };

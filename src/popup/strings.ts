@@ -296,6 +296,8 @@ export const strings = d({
   'inbox.accepted': { tr: 'Kasaya eklendi.', en: 'Added to your vault.' },
   'inbox.myId': { tr: 'Hesap kimliğin', en: 'Your account ID' },
   'inbox.myIdHint': { tr: 'Sana kayıt gönderecek kişiye bunu ver. Gizli değildir.', en: 'Give this to people who want to send you an item. It is not a secret.' },
+  'inbox.syncOff': { tr: 'Kayıt alabilmek için önce Ayarlar’dan senkronizasyonu aç.', en: 'To receive items, switch sync on in Settings first.' },
+  'inbox.notReady': { tr: 'Sunucuya ulaşılamadı, şu an kayıt alamayabilirsin. Bağlantın gelince bu ekranı yeniden aç.', en: 'The server could not be reached, so you may not be able to receive items yet. Open this screen again once you are online.' },
   'inbox.failed': { tr: 'Gelen kutusu yüklenemedi.', en: 'Could not load incoming shares.' },
   'inbox.actionFailed': { tr: 'İşlem başarısız.', en: 'Action failed.' },
   // share

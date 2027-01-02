@@ -339,7 +339,7 @@ function buildForm(container: Element, inputs: HTMLInputElement[]): DetectedForm
   const username = pick('username') ?? email;
   if (!password && !newPassword.length && !otp && !username) return null;
 
-  const submit = findSubmit(container, roles.map((x) => x.i).filter((i) => i.type !== 'checkbox' && i.type !== 'radio')); // "remember me" may follow the button
+  const submit = findSubmit(container, roles.map((x) => x.i));
   const kind = classifyFormKind(
     roles.map((x) => x.role),
     {
@@ -358,26 +358,35 @@ export function isSignInButton(b: HTMLElement): boolean {
 }
 const saysSignIn = (b: HTMLElement): boolean => {
   const text = norm(`${b.textContent ?? ''} ${(b as HTMLButtonElement).value ?? ''} ${b.getAttribute('aria-label') ?? ''}`);
-  return SIGN_IN_TEXT.test(text) && !/\b(with|ile|guest|misafir|another|other)\b|ba[sş]ka/.test(text); // "Continue with Google" is another way in
+  return SIGN_IN_TEXT.test(text) && !OTHER_WAY.test(text);
 };
+/** names signing in, but is another way in ("Continue with Google"), help, or the way from a sign-up to the sign-in page */
+const OTHER_WAY = /\b(with|using|by|ile|qr|passkey|guest|misafir|another|other|cannot|trouble|help|already|zaten)\b|\bcan.?t\b|ba[sş]ka|yapam|sorun|var m[ıi]|have an account/;
 /** untyped buttons in a sign-in form that do something else: the eye, another way in, a lost password */
-const OTHER_BUTTON = /\b(with|ile|show|hide|eye|g[oö]ster|gizle|forgot|unuttum)\b/;
+const OTHER_BUTTON = /\b(with|ile|show|hide|eye|gizle|forgot|reset|generate|yenile)\b|g[oö]ster|unuttum|s[ıi]f[ıi]rla|vergessen|oubli/;
 const SIGN_IN_TEXT = /\b(sign|log)[ -]?(in|on)\b|giri[sş]|oturum a[cç]|\b(continue|next|submit|devam|ileri)\b/;
 
 /**
- * Submit guess: a button the page marked as submit, else one after the last input that says so. Every <button> without a
+ * Submit guess: a button the page marked as submit, else one after the last text field that says so. Every <button> without a
  * type submits too, also an eye or "Continue with Google", so that alone comes last. Buttons of other forms do not count.
+ * "Remember me" may follow the button, but below it is the better guess for one that does not say what it does.
  */
 export function findSubmit(container: Element, inputs: HTMLInputElement[]): HTMLElement | null {
   const buttons = [...container.querySelectorAll<HTMLElement>('button, input[type="submit"], [role="button"]')].filter((b) => {
     const { form } = b as HTMLButtonElement;
     return (!form || form === container) && isVisible(b);
   });
-  const last = inputs[inputs.length - 1];
-  const after = last ? buttons.filter((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
+  const following = (last: HTMLInputElement | undefined) =>
+    last ? buttons.filter((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
+  const after = following(inputs.filter((i) => i.type !== 'checkbox' && i.type !== 'radio').at(-1));
+  const below = [...following(inputs.at(-1)), ...after];
   const marked = (b: HTMLElement) => !!(b as HTMLButtonElement).form && b.getAttribute('type')?.toLowerCase() === 'submit';
   const submits = (b: HTMLElement) => !!(b as HTMLButtonElement).form && (b as HTMLButtonElement).type === 'submit';
-  return after.find(marked) ?? after.find(saysSignIn) ?? buttons.find(marked)
-    ?? after.find((b) => submits(b) && /\p{L}{2}/u.test(b.textContent ?? '') && !OTHER_BUTTON.test(norm(b.textContent ?? '')))
-    ?? after.find(submits) ?? after[0] ?? buttons[0] ?? null;
+  const worded = (b: HTMLElement) => submits(b) && /\p{L}{2}/u.test(b.textContent ?? '') && !OTHER_BUTTON.test(norm(b.textContent ?? ''));
+  // one that only runs a script counts above the form's own button ("Log in", "Sign up"), not below it ("Sign up", "Log in")
+  const own = after.findIndex(worded);
+  const scripted = after.findIndex(saysSignIn);
+  return after.find(marked) ?? after.find((b) => submits(b) && saysSignIn(b))
+    ?? (own < 0 || scripted < own ? after[scripted] : undefined) ?? buttons.find(marked)
+    ?? below.find(worded) ?? below.find(submits) ?? below[0] ?? buttons[0] ?? null;
 }

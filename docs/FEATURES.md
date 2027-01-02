@@ -212,7 +212,7 @@ Reviewed: Watchtower ignore list, passkey rpId check, desktop clipboard write, I
 - Editor: an unsaved draft survives the lock screen and a visit to Settings. Fast typing plus Enter in the search waits for the right list.
 - Sync switched off on this device is shown in the list; Settings can switch it on again. The inbox shows your account ID, which others need to share with you.
 - Import: a 2FA secret that is both a field and the item's own code is stored once; Android app addresses (`androidapp://`) are kept and do not block saving.
-- Import keeps the vault under the server's 16 MB limit when this device syncs: files that do not fit are left out and named. Of two identical copies in a file, the one in use counts, not the archived one.
+- Import keeps the vault under the server's 16 MB limit when this device syncs: files that do not fit are left out and named. Of two identical copies in a file, the one in use counts, not the archived one. The items come first, files get the room that is left; importing the same file again adds no copies and brings the files that were left out once they fit.
 - The account's share key is the one that reached the server first; a device publishes its key only after a sync that stored it there.
 - The alias API key belongs to the provider it was saved for and is never sent to the other one.
 - Watchtower keeps the last online breach result instead of showing "no breaches" when the check could not run.
