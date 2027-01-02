@@ -10,7 +10,6 @@ import type { RpcMethod, RpcReq, RpcRes } from '@/lib/rpc';
 import { rpc } from '@/lib/rpc';
 import { fmt, normalizeLocale, type Locale } from '@/lib/i18n';
 import { BUILD, formatBuild } from '@/lib/build';
-import { AUTOLOCK_ALARM } from '@/background/lifecycle';
 import { isRpcError } from '@/background/router';
 import { encryptExport, exportCsv, exportJson } from '@core/portability';
 import { parseOtpauth } from '@core/totp';
@@ -172,8 +171,7 @@ export function createApi() {
     },
     /** The user is active: start the auto-lock countdown over. */
     'ui.touch': async () => {
-      const { settings: s } = await send('settings.get', {});
-      if (s.autoLockMinutes > 0 && await chrome.alarms.get(AUTOLOCK_ALARM)) chrome.alarms.create(AUTOLOCK_ALARM, { delayInMinutes: s.autoLockMinutes });
+      await send('vault.active', {});
       return {};
     },
 

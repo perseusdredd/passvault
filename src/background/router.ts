@@ -106,8 +106,11 @@ export async function dispatch(
   }
 }
 
-/** Register the chrome.runtime.onMessage listener. Returns an unregister function. */
-export function registerRouter(handlers: RpcHandlers): () => void {
+/**
+ * Register the chrome.runtime.onMessage listener. Returns an unregister function.
+ * Calls wait for `ready` (the store loaded from disk); when that fails they get an error, not a wrong state.
+ */
+export function registerRouter(handlers: RpcHandlers, ready: Promise<unknown> = Promise.resolve()): () => void {
   if (typeof chrome === 'undefined' || !chrome.runtime?.onMessage) return () => {};
   const listener = (
     message: unknown,
@@ -116,7 +119,10 @@ export function registerRouter(handlers: RpcHandlers): () => void {
   ): boolean => {
     if (!isEnvelope(message)) return false; // not ours
     const ctx = classifySender(sender, chrome.runtime.getURL(''));
-    void dispatch(handlers, message, ctx).then(sendResponse);
+    void ready.then(
+      () => dispatch(handlers, message, ctx),
+      (): RpcErrorResponse => ({ __passvault_error: true, error: 'storage unavailable', locked: false }),
+    ).then(sendResponse);
     return true; // async response
   };
   chrome.runtime.onMessage.addListener(listener);

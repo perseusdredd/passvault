@@ -49,6 +49,8 @@ export interface HandlerDeps {
   onSettingsChanged?: (s: Settings) => void;
   /** called after lock/unlock/create so lifecycle can manage alarms */
   onStateChanged?: () => void;
+  /** the user did something in PassVault: the auto-lock countdown starts over */
+  onActivity?: () => void;
   /** desktop only: after a successful password unlock (daily encrypted backup is keyed to it) */
   onUnlocked?: (masterPassword: string) => void;
   /** sync service (index.ts shares it with the alarm); built from the deps below when omitted */
@@ -272,6 +274,11 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
 
   const handlers: RpcHandlers = {
     'vault.state': async () => store.state(),
+
+    'vault.active': async () => {
+      deps.onActivity?.();
+      return { ok: true };
+    },
 
     'vault.create': async ({ masterPassword }) => {
       const { secretKey } = await store.create(masterPassword);
@@ -678,6 +685,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
 
     'secret.reveal': async ({ id, fieldId }, ctx) => {
       await requireItemForSender(id, ctx);
+      deps.onActivity?.(); // also a fill picked on a page
       return { value: await store.revealSecret(id, fieldId) };
     },
 

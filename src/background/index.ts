@@ -25,9 +25,10 @@ async function restrictStorageAccess(): Promise<void> {
 export async function startBackground(
   opts: { onUnlocked?: (store: PassVaultStore, masterPassword: string) => void; hibpRangeUrl?: string } = {},
 ): Promise<{ store: PassVaultStore; dispose: () => void }> {
-  await restrictStorageAccess();
+  // Chrome delivers the event that woke the worker right after its first synchronous run: every listener
+  // below must be registered before the first await, or that message / shortcut / alarm is lost.
   const store = new PassVaultStore(new ChromeBlobStorage());
-  await store.init();
+  const ready = restrictStorageAccess().then(() => store.init());
 
   const clipboard = createClipboardClearer(clearClipboardViaOffscreen);
   const sync = createSyncService({
@@ -63,14 +64,16 @@ export async function startBackground(
       void lifecycle.rearm();
       void fillTriggers?.refreshTitle(); // menu title follows the UI language
     },
+    onActivity: () => void lifecycle.touch(),
     ...(opts.hibpRangeUrl ? { hibpRangeUrl: opts.hibpRangeUrl } : {}),
     ...(opts.onUnlocked ? { onUnlocked: (pw: string) => opts.onUnlocked!(store, pw) } : {}),
     onStateChanged: () => {
       void (store.state().state === 'unlocked' ? lifecycle.rearm() : lifecycle.disarm());
     },
   });
-  const unregister = registerRouter(handlers);
+  const unregister = registerRouter(handlers, ready);
   const unregisterConsent = registerConsentListener();
+  await ready;
   await lifecycle.rearm();
 
   return {

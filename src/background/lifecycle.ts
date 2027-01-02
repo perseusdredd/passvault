@@ -17,9 +17,14 @@ export interface LifecycleDeps {
   onLocked?: () => void;
 }
 
+/** Chrome stops a worker after 30 s without an extension API call; ping well inside that. */
+export const KEEP_ALIVE_MS = 20_000;
+
 export interface Lifecycle {
-  /** (re)arm timers after unlock / settings change / user activity */
+  /** (re)arm timers after unlock / settings change */
   rearm(): Promise<void>;
+  /** the user is active in PassVault: start the auto-lock countdown over */
+  touch(): Promise<void>;
   /** disarm timers (after lock) */
   disarm(): Promise<void>;
   dispose(): void;
@@ -29,13 +34,30 @@ export function startLifecycle(deps: LifecycleDeps): Lifecycle {
   const hasChrome = typeof chrome !== 'undefined';
   const disposers: Array<() => void> = [];
 
+  // The keys live only in this worker's memory, so a worker stopped for idling locks the vault long
+  // before the user's auto-lock time. Any extension API call restarts that idle timer.
+  let keepAlive: ReturnType<typeof setInterval> | null = null;
+  const stopKeepAlive = () => {
+    if (keepAlive) clearInterval(keepAlive);
+    keepAlive = null;
+  };
+  const syncKeepAlive = () => {
+    if (deps.store.state().state !== 'unlocked' || !chrome.runtime?.getPlatformInfo) return stopKeepAlive();
+    keepAlive ??= setInterval(() => {
+      if (deps.store.state().state === 'unlocked') void chrome.runtime.getPlatformInfo().catch(() => {});
+      else stopKeepAlive();
+    }, KEEP_ALIVE_MS);
+  };
+
   const lock = () => {
     deps.store.lock();
+    stopKeepAlive();
     deps.onLocked?.();
   };
 
   async function rearm(): Promise<void> {
     if (!hasChrome) return;
+    syncKeepAlive();
     await deps.onRearm?.();
     const s = await deps.getSettings();
     if (chrome.alarms) {
@@ -50,7 +72,16 @@ export function startLifecycle(deps: LifecycleDeps): Lifecycle {
     }
   }
 
+  async function touch(): Promise<void> {
+    if (!hasChrome || !chrome.alarms) return;
+    const { autoLockMinutes } = await deps.getSettings();
+    if (autoLockMinutes > 0 && deps.store.state().state === 'unlocked') {
+      chrome.alarms.create(AUTOLOCK_ALARM, { delayInMinutes: autoLockMinutes }); // replaces the running one
+    }
+  }
+
   async function disarm(): Promise<void> {
+    stopKeepAlive();
     if (hasChrome && chrome.alarms) await chrome.alarms.clear(AUTOLOCK_ALARM);
   }
 
@@ -87,8 +118,12 @@ export function startLifecycle(deps: LifecycleDeps): Lifecycle {
 
   return {
     rearm,
+    touch,
     disarm,
-    dispose: () => disposers.splice(0).forEach((d) => d()),
+    dispose: () => {
+      stopKeepAlive();
+      disposers.splice(0).forEach((d) => d());
+    },
   };
 }
 

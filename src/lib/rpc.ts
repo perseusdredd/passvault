@@ -17,6 +17,8 @@ export interface RpcMap {
   'vault.state':        { req: {};                               res: { state: LockState; itemCount: number } };
   /** failed: wrong master passwords tried since the last unlock (only when > 0) */
   'vault.unlock':       { req: { masterPassword: string };       res: { ok: boolean; error?: string; failed?: number } };
+  /** the user is active in an extension page: start the auto-lock countdown over */
+  'vault.active':       { req: {};                               res: { ok: true } };
   'vault.lock':         { req: {};                               res: { ok: true } };
   'vault.create':       { req: { masterPassword: string };       res: { ok: boolean; secretKey: string } };
   'items.list':         { req: { query?: string; vaultId?: string; tag?: string }; res: { items: ItemMeta[] } };
