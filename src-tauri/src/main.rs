@@ -21,12 +21,28 @@ fn load_store(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 /// Atomic write (temp file + rename) so a crash never leaves a half-written vault.
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: the write waits for the disk
 fn save_store(app: tauri::AppHandle, data: String) -> Result<(), String> {
     let path = store_path(&app)?;
+    replace_file(&path, data.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Write next to `path`, flush to the disk, then swap in. Antivirus or a backup tool may hold the old file
+/// for a moment, so the swap is retried for about a second.
+fn replace_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    let mut last = fs::rename(&tmp, path);
+    for _ in 0..10 {
+        if last.is_ok() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        last = fs::rename(&tmp, path);
+    }
+    last
 }
 
 /// Backup file names are only ever `PassVault-YYYY-MM-DD.json`; anything else is refused (no paths).
@@ -133,7 +149,7 @@ mod system {
     use windows::core::PWSTR;
     use windows::Win32::{
         Foundation::{GlobalFree, HANDLE, HWND},
-        System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
+        System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
         System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         System::RemoteDesktop::{
             WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SERVER_HANDLE,
@@ -189,6 +205,15 @@ mod system {
         Err("clipboard busy".into())
     }
 
+    /// Clipboard state right after our last copy; 0 = nothing of ours to clear.
+    static COPIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// On quit the timed clear never runs: empty the clipboard now if it still holds what we put there.
+    pub fn clear_own_copy() {
+        let ours = COPIED.load(std::sync::atomic::Ordering::SeqCst);
+        if ours != 0 && ours == unsafe { GetClipboardSequenceNumber() } { let _ = clear_clipboard(); }
+    }
+
     /// Hand `bytes` to the open clipboard under `format`; the system owns the memory on success.
     unsafe fn set_data(format: u32, bytes: &[u8]) -> Result<(), String> {
         let h = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) }.map_err(|e| e.message())?;
@@ -221,6 +246,8 @@ mod system {
                     set_data(RegisterClipboardFormatW(windows::core::w!("CanUploadToCloudClipboard")), &zero)
                 })();
                 let _ = unsafe { CloseClipboard() };
+                let now = if text.is_empty() { 0 } else { unsafe { GetClipboardSequenceNumber() } };
+                COPIED.store(now, std::sync::atomic::Ordering::SeqCst);
                 return r;
             }
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -400,7 +427,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "toggle" => toggle_main(app),
             "lock" => lock_vault(app),
-            "quit" => { save_window(app); app.exit(0) }
+            "quit" => {
+                save_window(app);
+                #[cfg(windows)] system::clear_own_copy();
+                app.exit(0)
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {

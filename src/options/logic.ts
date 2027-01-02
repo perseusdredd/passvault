@@ -149,7 +149,8 @@ export function formatMinutes(locale: Locale, minutes: number): string {
   return m ? `${hs} ${m} ${locale === 'tr' ? 'dk' : 'min'}` : hs;
 }
 
-export function errorMessage(e: unknown): string {
+export function errorMessage(e: unknown, locale?: Locale): string {
+  if (locale && e instanceof Error && e.message === 'vault is locked') return t('vaultLocked', locale);
   if (e instanceof Error) return e.message;
   if (typeof e === 'string') return e;
   return 'Unknown error';

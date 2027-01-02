@@ -32,7 +32,7 @@ export function AccountSection({ locale, onLinked }: { locale: Settings['locale'
     setInfo(i);
     setServerUrl((s) => s || i.serverUrl);
   }, []);
-  useEffect(() => void refresh(), [refresh]);
+  useEffect(() => void refresh().catch(() => undefined), [refresh]);
 
   const fail = (error?: string) =>
     setMsg({ kind: 'error', text: `${L('accFail')} ${error && ERRORS[error] ? L(ERRORS[error]) : (error ?? '')}`.trim() });

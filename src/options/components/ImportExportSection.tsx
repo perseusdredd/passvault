@@ -41,7 +41,7 @@ export function ImportExportSection({ locale }: { locale: Settings['locale'] }) 
         setMsg({ kind: 'idle' });
       } else showParsed(parsed);
     } catch (e) {
-      setMsg({ kind: 'error', msg: `${L('importFail')} ${errorMessage(e)}` });
+      setMsg({ kind: 'error', msg: `${L('importFail')} ${errorMessage(e, locale)}` });
     }
   };
 
@@ -68,7 +68,7 @@ export function ImportExportSection({ locale }: { locale: Settings['locale'] }) 
       setMsg({ kind: 'ok', msg: `${imported} ${L('imported')}${skipped ? ` · ${skipped} ${L('importSkipped')}` : ''}` });
       setPending(null);
     } catch (e) {
-      setMsg({ kind: 'error', msg: `${L('importFail')} ${errorMessage(e)}` });
+      setMsg({ kind: 'error', msg: `${L('importFail')} ${errorMessage(e, locale)}` });
     } finally {
       setBusy(false);
     }
@@ -100,7 +100,7 @@ export function ImportExportSection({ locale }: { locale: Settings['locale'] }) 
       if (format === 'encrypted') setExportPw('');
       setMsg({ kind: 'ok', msg: `${items.length} ${L('exported')}` });
     } catch (e) {
-      setMsg({ kind: 'error', msg: `${L('exportFail')} ${errorMessage(e)}` });
+      setMsg({ kind: 'error', msg: `${L('exportFail')} ${errorMessage(e, locale)}` });
     } finally {
       setBusy(false);
     }

@@ -5,7 +5,8 @@
  * plain hash is enough: a leaked database cannot be brute-forced back to the master password.
  */
 import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeJson } from './file';
 
 export interface Mailer {
   sendCode(email: string, code: string): Promise<void>;
@@ -130,8 +131,7 @@ export class AuthStore {
   }
 
   create(email: string, accountId: string, authKey: string, kdf: KdfJson): void {
-    this.users.set(email, { accountId, authHash: sha(authKey), kdf, createdAt: this.now() });
-    this.persist();
+    this.commit(email, { accountId, authHash: sha(authKey), kdf, createdAt: this.now() });
   }
 
   /** Real KDF params, or deterministic fake ones so unknown emails look the same (no enumeration). */
@@ -150,16 +150,13 @@ export class AuthStore {
     return u && ok ? u.accountId : null;
   }
 
-  /** Password change: new KDF + auth key for the account owning this email. */
-  rekey(accountId: string, authKey: string, kdf: KdfJson): boolean {
-    for (const u of this.users.values()) {
-      if (u.accountId !== accountId) continue;
-      u.authHash = sha(authKey);
-      u.kdf = kdf;
-      this.persist();
-      return true;
-    }
-    return false;
+  /** Password change: new KDF + auth key for the account. Returns an undo (the vault write that belongs to it may still fail), null for an unknown account. */
+  rekey(accountId: string, authKey: string, kdf: KdfJson): (() => void) | null {
+    const email = this.emailOf(accountId);
+    const before = email === null ? undefined : this.users.get(email);
+    if (email === null || !before) return null;
+    this.commit(email, { ...before, authHash: sha(authKey), kdf });
+    return () => this.commit(email, before);
   }
 
   emailOf(accountId: string): string | null {
@@ -168,10 +165,9 @@ export class AuthStore {
   }
 
   // shortcut: whole-file JSON rewrite per change, fine for hundreds of users; move to SQLite when it grows.
-  private persist(): void {
-    if (!this.filePath) return;
-    const tmp = `${this.filePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.users)), 'utf8');
-    renameSync(tmp, this.filePath);
+  // File first, memory after: on a full disk the request fails and both still agree.
+  private commit(email: string, rec: UserRecord): void {
+    if (this.filePath) writeJson(this.filePath, { ...Object.fromEntries(this.users), [email]: rec });
+    this.users.set(email, rec);
   }
 }

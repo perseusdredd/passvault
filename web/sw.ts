@@ -34,7 +34,10 @@ self.addEventListener('fetch', (e) => {
   }
   const key = swCacheKey(url, e.request.mode === 'navigate', SCOPE);
   e.respondWith(fetch(e.request).then((res) => {
-    if (res.ok) { const copy = res.clone(); void caches.open(CACHE).then((c) => c.put(key, copy)); }
+    // server down behind its proxy (502, 404...): the cached app still opens the vault
+    if (!res.ok) return caches.match(key).then((hit) => hit ?? res);
+    // the page itself stays the one installed with this build's scripts: a newer page would ask for scripts that are not cached
+    if (key !== SCOPE) { const copy = res.clone(); void caches.open(CACHE).then((c) => c.put(key, copy)); }
     return res;
   }).catch(async () => (await caches.match(key)) ?? Response.error()));
 });

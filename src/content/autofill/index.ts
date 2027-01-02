@@ -109,7 +109,7 @@ export class AutofillController {
     showInlineMenu(
       anchor,
       profileMenuItems(items),
-      (picked) => void this.fillProfile(anchor, picked.id),
+      (picked) => void this.fillProfile(anchor, picked.id).catch(hideInlineMenu),
     );
   }
 
@@ -125,13 +125,16 @@ export class AutofillController {
   }
 
   private async suggest(anchor: HTMLInputElement, form: DetectedForm, triggered = false): Promise<void> {
-    const { items } = await rpc('items.forOrigin', { origin: location.origin });
+    let items;
+    try {
+      ({ items } = await rpc('items.forOrigin', { origin: location.origin }));
+    } catch { return; } // locked
     const menu = loginMenuItems(items);
     const plan = triggered ? planTriggeredFill(menu) : { kind: 'menu' as const };
     if (plan.kind === 'fill') return this.fillWith(form, plan.id);
     if (plan.kind === 'none') return;
     showInlineMenu(anchor, menu, (picked) => {
-      void this.fillWith(form, picked.id);
+      void this.fillWith(form, picked.id).catch(hideInlineMenu); // locked since the menu opened
     });
   }
 
@@ -208,7 +211,7 @@ export class AutofillController {
       const r = await rpc('credentials.pending', {});
       if (r.action === 'none') return;
       showSavePrompt({ action: r.action, username: r.username, host: r.host }, (accept) => {
-        void rpc('credentials.commit', { accept });
+        void rpc('credentials.commit', { accept }).catch(() => { /* locked meanwhile: nothing was saved */ });
       });
     } catch { /* locked / background asleep: the staged login expires on its own */ }
   }

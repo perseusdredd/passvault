@@ -18,6 +18,9 @@ const MAX_BODY = 16 * 1024 * 1024;
 const MAX_SHARE_BODY = 64 * 1024;
 const MAX_ENVELOPE = 1024 * 1024;
 const MAX_INBOX = 100;
+/** total size of one account's undelivered shares (clients read at most this much) */
+const MAX_INBOX_CHARS = 8 * 1024 * 1024;
+const MAX_LISTENERS = 20;
 const MAX_PUBKEY = 8 * 1024;
 const DEFAULT_SHARE_TTL_SEC = 24 * 3600;
 const MAX_SHARE_TTL_SEC = 7 * 24 * 3600;
@@ -140,20 +143,18 @@ function send(res: ServerResponse, status: number, body?: unknown): void {
   res.end(json);
 }
 
+/** A too large body is read to its end and dropped, so the client gets the 413 and not a broken connection; far beyond that it is cut off. */
 function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string> {
   return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
+    let chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (c: Buffer) => {
       size += c.length;
-      if (size > max) {
-        reject(new Error('too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(c);
+      if (size <= max) chunks.push(c);
+      else chunks = [];
+      if (size > max + 4 * MAX_BODY) req.destroy(new Error('too large'));
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => (size > max ? reject(new Error('too large')) : resolve(Buffer.concat(chunks).toString('utf8'))));
     req.on('error', reject);
   });
 }
@@ -248,7 +249,8 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
       if (!limiter.allow(`code-ip:${ip}`, limits.codesPerHour, 3600_000) || !limiter.allow(`code-to:${email}`, 5, 3600_000)) {
         return send(res, 429, { error: 'rate limited' });
       }
-      if (!auth.has(email)) await mailer.sendCode(email, auth.issueCode(email));
+      // not awaited: the answer must take the same time whether or not the email is registered
+      if (!auth.has(email)) mailer.sendCode(email, auth.issueCode(email)).catch((e: unknown) => console.error('signup mail failed:', e instanceof Error ? e.message : 'unknown'));
       return send(res, 200, { ok: true });
     }
     if (path === '/v1/auth/register') {
@@ -358,7 +360,7 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
           ? Math.min(Math.floor(req_ttl), MAX_SHARE_TTL_SEC)
           : DEFAULT_SHARE_TTL_SEC;
       const token = randomBytes(24).toString('base64url');
-      shares.put(token, parsed.envelope, ttl * 1000);
+      if (!shares.put(token, parsed.envelope, ttl * 1000)) return send(res, 503, { error: 'full' });
       return send(res, 201, { token });
     }
 
@@ -427,7 +429,7 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
         if (typeof parsed.from !== 'string' || parsed.from.length === 0 || parsed.from.length > 256) {
           return send(res, 400, { error: 'from required' });
         }
-        const r = store.addInbox(iid, parsed.from, parsed.envelope, MAX_INBOX);
+        const r = store.addInbox(iid, parsed.from, parsed.envelope, MAX_INBOX, MAX_INBOX_CHARS);
         if (r === null) return send(res, 404, { error: 'not found' });
         if (r === 'full') return send(res, 429, { error: 'inbox full' });
         return send(res, 201, { id: r });
@@ -443,6 +445,30 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
         return send(res, 200, { ok: true });
       }
       return send(res, 405, { error: 'method not allowed' });
+    }
+
+    const rk = /^\/v1\/accounts\/([^/]+)\/rekey$/.exec(path);
+    if (rk) {
+      // password change in one step: the vault under its new key and the login that goes with it, or neither
+      const rid = decodeURIComponent(rk[1] ?? '');
+      const h = bearerHash(req);
+      if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
+      if (!h || !authorized(req, rid) || auth.emailOf(rid) === null) return send(res, 401, { error: 'unauthorized' });
+      const body = await readJson<{ kdf?: unknown; authKey?: unknown; blob?: unknown; version?: unknown }>(req, res, MAX_BODY);
+      if (!body) return;
+      const kdf = validKdf(body.kdf);
+      if (!kdf || !validAuthKey(body.authKey) || typeof body.blob !== 'string') return send(res, 400, { error: 'invalid request' });
+      const current = store.currentVersion(rid);
+      if (body.version !== current) return send(res, 409, { version: current });
+      const undo = auth.rekey(rid, body.authKey, kdf);
+      let version: number;
+      try {
+        version = store.put(rid, body.blob, h);
+      } catch (e) {
+        undo?.();
+        throw e;
+      }
+      return send(res, 200, { version });
     }
 
     const m = /^\/v1\/accounts\/([^/]+)\/(blob|events)$/.exec(path);
@@ -484,6 +510,7 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
     }
 
     if (kind === 'events' && method === 'GET') {
+      if ((listeners.get(id)?.size ?? 0) >= MAX_LISTENERS) return send(res, 429, { error: 'too many listeners' });
       cors(res);
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -506,8 +533,9 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
   const server = createServer((req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (hsts) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
-    void handle(req, res).catch(() => {
-      if (!res.headersSent) send(res, 500, { error: 'internal' });
+    void handle(req, res).catch((e: unknown) => {
+      // URIError: a path with a broken %-escape
+      if (!res.headersSent) send(res, e instanceof URIError ? 400 : 500, { error: e instanceof URIError ? 'bad request' : 'internal' });
       else res.end();
     });
   });

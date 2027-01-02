@@ -10,7 +10,7 @@ type Listener = (msg: unknown, sender: unknown, send: (r: unknown) => void) => b
 type Obj = Record<string, unknown>;
 
 /** Persistence: a Rust-side file inside Tauri (survives reinstall/webview resets); localStorage in a plain browser. */
-interface Persist { load(): Promise<string>; save(s: string): void }
+interface Persist { load(): Promise<string>; /** rejects when nothing was stored */ save(s: string): Promise<void> }
 
 const tauriInvoke = (globalThis as unknown as { __TAURI_INTERNALS__?: { invoke(cmd: string, args?: object): Promise<unknown> } }).__TAURI_INTERNALS__?.invoke;
 
@@ -20,11 +20,15 @@ function persistence(): Persist | null {
     let chain: Promise<unknown> = Promise.resolve();
     return {
       load: () => tauriInvoke('load_store') as Promise<string>,
-      save: (s) => { chain = chain.then(() => tauriInvoke('save_store', { data: s })).catch((e) => console.error('vault save failed', e)); },
+      save: (s) => {
+        const done = chain.then(() => tauriInvoke('save_store', { data: s })).then(() => undefined);
+        chain = done.catch((e) => console.error('vault save failed', e));
+        return done;
+      },
     };
   }
   if (typeof localStorage !== 'undefined') {
-    return { load: async () => localStorage.getItem('pv:chrome-storage') ?? '{}', save: (s) => localStorage.setItem('pv:chrome-storage', s) };
+    return { load: async () => localStorage.getItem('pv:chrome-storage') ?? '{}', save: async (s) => localStorage.setItem('pv:chrome-storage', s) };
   }
   return null;
 }
@@ -47,10 +51,25 @@ export function nextIdleState([idleSecs, locked, asleepMs]: IdleSample, prevAsle
   return idleSecs >= intervalSecs ? 'idle' : 'active';
 }
 
-function area(initial: Obj, persist: ((o: Obj) => void) | null) {
+function area(initial: Obj, persist: ((o: Obj) => Promise<void>) | null) {
   let all = initial;
   const read = (): Obj => all;
-  const write = (o: Obj) => { all = o; persist?.(o); };
+  /** Like real chrome.storage: rejects when it was not stored, and then still reads the old values. */
+  const write = async (o: Obj, keys: string[]) => {
+    const before = all;
+    all = o;
+    try {
+      await persist?.(o);
+    } catch (e) {
+      const back = { ...all };
+      for (const k of keys) {
+        if (back[k] !== o[k]) continue; // overwritten meanwhile by a later call
+        if (k in before) back[k] = before[k]; else delete back[k];
+      }
+      all = back;
+      throw e;
+    }
+  };
   return {
     get: async (keys?: string | string[] | null): Promise<Obj> => {
       const all = read();
@@ -58,11 +77,12 @@ function area(initial: Obj, persist: ((o: Obj) => void) | null) {
       const ks = Array.isArray(keys) ? keys : [keys];
       return Object.fromEntries(ks.filter((k) => k in all).map((k) => [k, structuredClone(all[k])]));
     },
-    set: async (o: Obj) => { write({ ...read(), ...structuredClone(o) }); },
+    set: (o: Obj) => write({ ...read(), ...structuredClone(o) }, Object.keys(o)),
     remove: async (keys: string | string[]) => {
-      const all = read();
-      for (const k of Array.isArray(keys) ? keys : [keys]) delete all[k];
-      write(all);
+      const next = { ...read() };
+      const ks = Array.isArray(keys) ? keys : [keys];
+      for (const k of ks) delete next[k];
+      await write(next, ks);
     },
     setAccessLevel: async () => {},
   };

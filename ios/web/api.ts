@@ -10,7 +10,6 @@ import type { RpcMethod, RpcReq, RpcRes } from '@/lib/rpc';
 import { rpc } from '@/lib/rpc';
 import { fmt, normalizeLocale, type Locale } from '@/lib/i18n';
 import { BUILD, formatBuild } from '@/lib/build';
-import { isRpcError } from '@/background/router';
 import { encryptExport, exportCsv, exportJson } from '@core/portability';
 import { parseOtpauth } from '@core/totp';
 import { isMigrationUri } from '@core/totp/migration';
@@ -66,11 +65,7 @@ export function createApi() {
   const fieldName = (label: string) => { const k = L.fieldLabelKey(label); return k ? tr(k) : label; };
   const stored = (key: string) => localStorage.getItem(key);
 
-  async function send<M extends RpcMethod>(method: M, payload: RpcReq<M>): Promise<RpcRes<M>> {
-    const r = await rpc(method, payload);
-    if (isRpcError(r)) throw new Error(r.error);
-    return r;
-  }
+  const send = rpc;
   const item = async (id: string): Promise<VaultItem> => {
     const it = (await send('items.get', { id })).item;
     if (!it) throw new Error(tr('detail.gone'));

@@ -5,8 +5,13 @@ import { installChromeShim } from './chrome-shim';
 import { localDay, runDailyBackup } from './backup';
 import { DEFAULT_HOTKEY, HOTKEY_KEY } from '@/lib/hotkey';
 import { installExternalLinks, isReloadKey, wantsContextMenu } from './links';
+import { waitForTab } from './oneTab';
 import './desktop.css';
 
+// before the storage is read: a tab that takes over must start from what the other one saved last
+if (document.documentElement.dataset.pvWeb) {
+  await waitForTab(document.getElementById('app')!, navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en');
+}
 await installChromeShim();
 // Imports after the shim: these modules read `chrome` at call time, but keep the order explicit.
 const [{ startBackground }, { mount: mountPopup }] = await Promise.all([import('@/background'), import('@/popup/mount')]);

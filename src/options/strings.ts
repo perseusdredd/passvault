@@ -176,6 +176,7 @@ export const DICT = {
   aliasKeyMissing: { tr: "Anahtar yok", en: "No key saved" },
   aliasSaveKey: { tr: "Anahtarı kaydet", en: "Save key" },
   aliasClearKey: { tr: "Anahtarı sil", en: "Remove key" },
+  vaultLocked: { tr: "Kasa kilitli. Kilidi açıp tekrar dene.", en: "The vault is locked. Unlock it and try again." },
   aliasLocked: { tr: "Anahtarı kaydetmek için kasanın kilidini açın.", en: "Unlock the vault to save the key." },
   aliasHint: { tr: "Giriş düzenleyicisindeki düğme, bu sağlayıcıda yeni bir takma ad oluşturur. Anahtar yalnızca bu sağlayıcıya gönderilir.", en: "The button in the login editor creates a new alias with this provider. The key is only sent to that provider." },
 } as const satisfies Dict;

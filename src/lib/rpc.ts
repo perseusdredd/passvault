@@ -133,10 +133,13 @@ export interface RpcEnvelope<M extends RpcMethod = RpcMethod> {
   payload: RpcReq<M>;
 }
 
-/** Caller side — used by popup/options/content. */
-export function rpc<M extends RpcMethod>(method: M, payload: RpcReq<M>): Promise<RpcRes<M>> {
+/** Caller side — used by popup/options/content. Rejects when the background reports an error (locked vault, full disk...). */
+export async function rpc<M extends RpcMethod>(method: M, payload: RpcReq<M>): Promise<RpcRes<M>> {
   const env: RpcEnvelope<M> = { __passvault: true, method, payload };
-  return chrome.runtime.sendMessage(env) as Promise<RpcRes<M>>;
+  const r: unknown = await chrome.runtime.sendMessage(env);
+  // the router answers a failed call with { __passvault_error, error } (src/background/router.ts)
+  if (typeof r === 'object' && r !== null && '__passvault_error' in r) throw new Error(String((r as { error?: unknown }).error ?? 'error'));
+  return r as RpcRes<M>;
 }
 
 /**

@@ -3,7 +3,8 @@
  * parsed, logged, or inspected. Only a SHA-256 hash of the bearer token is kept.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeJson } from './file';
 
 export interface BlobRecord {
   blobJson: string;
@@ -36,8 +37,7 @@ export class BlobStore {
   }
 
   createAccount(id: string, tokenHash: string): void {
-    this.accounts.set(id, { tokenHash, blob: null });
-    this.persist();
+    this.commit(id, { tokenHash, blob: null });
   }
 
   /** every token hash that may act for this account (legacy token + login sessions) */
@@ -49,26 +49,19 @@ export class BlobStore {
 
   /** Add a login session; keeps the newest `max` so old devices age out. */
   addSession(id: string, tokenHash: string, max = 20): void {
-    const acc = this.accounts.get(id);
-    if (!acc) throw new Error('unknown account');
-    acc.sessions = [...(acc.sessions ?? []), tokenHash].slice(-max);
-    this.persist();
+    const acc = this.need(id);
+    this.commit(id, { ...acc, sessions: [...(acc.sessions ?? []), tokenHash].slice(-max) });
   }
 
   removeSession(id: string, tokenHash: string): void {
     const acc = this.accounts.get(id);
-    if (!acc?.sessions) return;
-    acc.sessions = acc.sessions.filter((h) => h !== tokenHash);
-    this.persist();
+    if (acc?.sessions) this.commit(id, { ...acc, sessions: acc.sessions.filter((h) => h !== tokenHash) });
   }
 
   /** Keep only `keep` (password change signs every other device out). */
   clearSessions(id: string, keep: string): void {
     const acc = this.accounts.get(id);
-    if (!acc) return;
-    acc.sessions = acc.sessions?.includes(keep) ? [keep] : [];
-    if (acc.tokenHash !== keep) acc.tokenHash = '';
-    this.persist();
+    if (acc) this.commit(id, onlySession(acc, keep));
   }
 
   get(id: string): BlobRecord | null {
@@ -79,13 +72,11 @@ export class BlobStore {
     return this.accounts.get(id)?.blob?.version ?? 0;
   }
 
-  /** Store a new blob; caller has already checked If-Match. Returns the new version. */
-  put(id: string, blobJson: string): number {
-    const acc = this.accounts.get(id);
-    if (!acc) throw new Error('unknown account');
+  /** Store a new blob; caller has already checked If-Match. Returns the new version. `keepSession`: also sign every other device out. */
+  put(id: string, blobJson: string, keepSession?: string): number {
+    const acc = this.need(id);
     const version = (acc.blob?.version ?? 0) + 1;
-    acc.blob = { blobJson, version, updatedAt: Date.now() };
-    this.persist();
+    this.commit(id, { ...(keepSession === undefined ? acc : onlySession(acc, keepSession)), blob: { blobJson, version, updatedAt: Date.now() } });
     return version;
   }
 
@@ -94,25 +85,21 @@ export class BlobStore {
   }
 
   setPublicKey(id: string, publicKey: string): void {
-    const acc = this.accounts.get(id);
-    if (!acc) throw new Error('unknown account');
-    acc.publicKey = publicKey;
-    this.persist();
+    this.commit(id, { ...this.need(id), publicKey });
   }
 
   getPublicKey(id: string): string | null {
     return this.accounts.get(id)?.publicKey ?? null;
   }
 
-  /** Append to inbox; returns new id, null when unknown account, 'full' when at cap. */
-  addInbox(id: string, from: string, envelope: string, maxItems: number): string | null {
+  /** Append to inbox; returns new id, null when unknown account, 'full' when at the item or size cap. */
+  addInbox(id: string, from: string, envelope: string, maxItems: number, maxChars = Infinity): string | null {
     const acc = this.accounts.get(id);
     if (!acc) return null;
-    const inbox = (acc.inbox ??= []);
-    if (inbox.length >= maxItems) return 'full';
+    const inbox = acc.inbox ?? [];
+    if (inbox.length >= maxItems || inbox.reduce((n, x) => n + x.envelope.length, envelope.length) > maxChars) return 'full';
     const itemId = randomUUID();
-    inbox.push({ id: itemId, from, envelope });
-    this.persist();
+    this.commit(id, { ...acc, inbox: [...inbox, { id: itemId, from, envelope }] });
     return itemId;
   }
 
@@ -121,29 +108,36 @@ export class BlobStore {
   }
 
   removeInbox(id: string, shareId: string): boolean {
-    const inbox = this.accounts.get(id)?.inbox;
-    if (!inbox) return false;
-    const i = inbox.findIndex((x) => x.id === shareId);
-    if (i < 0) return false;
-    inbox.splice(i, 1);
-    this.persist();
+    const acc = this.accounts.get(id);
+    const inbox = acc?.inbox?.filter((x) => x.id !== shareId);
+    if (!acc || !inbox || inbox.length === acc.inbox!.length) return false;
+    this.commit(id, { ...acc, inbox });
     return true;
   }
 
-  private persist(): void {
-    if (!this.filePath) return;
-    const obj: Record<string, AccountRecord> = {};
-    for (const [id, rec] of this.accounts) obj[id] = rec;
-    const tmp = `${this.filePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(obj), 'utf8');
-    renameSync(tmp, this.filePath);
+  private need(id: string): AccountRecord {
+    const acc = this.accounts.get(id);
+    if (!acc) throw new Error('unknown account');
+    return acc;
+  }
+
+  /** File first, memory after: when the disk is full the request fails and both still agree. */
+  private commit(id: string, rec: AccountRecord): void {
+    if (this.filePath) writeJson(this.filePath, { ...Object.fromEntries(this.accounts), [id]: rec });
+    this.accounts.set(id, rec);
   }
 }
+
+const onlySession = (acc: AccountRecord, keep: string): AccountRecord =>
+  ({ ...acc, sessions: acc.sessions?.includes(keep) ? [keep] : [], tokenHash: acc.tokenHash === keep ? keep : '' });
 
 export interface ShareRecord {
   envelope: string;
   expiresAt: number;
 }
+
+/** All pending one-time links together. At this size one rewrite of the file takes about 0.2 s. */
+export const MAX_SHARES_CHARS = 32 * 1024 * 1024;
 
 /** One-view share store. Envelopes are opaque ciphertext; take() deletes on first read. */
 export class ShareStore {
@@ -159,35 +153,33 @@ export class ShareStore {
     }
   }
 
-  put(token: string, envelope: string, ttlMs: number): void {
-    this.sweep();
-    this.shares.set(token, { envelope, expiresAt: this.now() + ttlMs });
-    this.persist();
+  /** false when the store is full: anyone may post here, and every change rewrites the whole file. */
+  put(token: string, envelope: string, ttlMs: number, maxChars = MAX_SHARES_CHARS): boolean {
+    const t = this.now();
+    const next = new Map([...this.shares].filter(([, r]) => r.expiresAt > t));
+    let total = envelope.length;
+    for (const r of next.values()) total += r.envelope.length;
+    if (total > maxChars) return false;
+    next.set(token, { envelope, expiresAt: t + ttlMs });
+    this.commit(next);
+    return true;
   }
 
   /** Return the envelope and burn it. null when missing, expired or already viewed. */
   take(token: string): string | null {
     const rec = this.shares.get(token);
     if (!rec) return null;
-    // expiry first: an expired share is never served and is left for sweep() rather than burned.
+    // expiry first: an expired share is never served; the next put() drops it.
     // take() is synchronous, so two concurrent GETs can never both observe the record.
     if (rec.expiresAt <= this.now()) return null;
-    this.shares.delete(token);
-    this.persist();
+    const next = new Map(this.shares);
+    next.delete(token);
+    this.commit(next); // throws on a full disk: the share is then still there for the next try
     return rec.envelope;
   }
 
-  private sweep(): void {
-    const t = this.now();
-    for (const [k, r] of this.shares) if (r.expiresAt <= t) this.shares.delete(k);
-  }
-
-  private persist(): void {
-    if (!this.filePath) return;
-    const obj: Record<string, ShareRecord> = {};
-    for (const [k, r] of this.shares) obj[k] = r;
-    const tmp = `${this.filePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(obj), 'utf8');
-    renameSync(tmp, this.filePath);
+  private commit(next: Map<string, ShareRecord>): void {
+    if (this.filePath) writeJson(this.filePath, Object.fromEntries(next));
+    this.shares = next;
   }
 }
