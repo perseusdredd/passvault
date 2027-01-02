@@ -20,7 +20,7 @@ import { enrollFlow, quickUnlockErrorKey, unlockFlow, webAuthn } from '@/popup/q
 import { primaryCopyField, usernameFieldId } from '@/popup/shortcuts';
 import * as L from '@/popup/logic';
 import {
-  classifyChangePw, exportFileMeta, formatLastSync, formatMinutes, formatSeconds, hasErrors, parseEncryptedImport, parseImportFile,
+  classifyChangePw, exportFileMeta, formatLastSync, formatMinutes, formatSeconds, hasErrors, parseEncryptedImport, parseImportFile, syncErrorText,
   previewItems, tagCounts, typeCountsText, validateChangePassword, type ImportParse,
 } from '@/options/logic';
 import { iosStrings } from './strings';
@@ -426,7 +426,7 @@ export function createApi() {
       }[s.kind]();
       return {
         kind: s.kind, text, email: acc.email, serverUrl: acc.serverUrl, enabled: status.enabled, configured: status.configured,
-        lastSync: formatLastSync(locale, status.lastSyncAt), lastError: status.lastError ?? '',
+        lastSync: formatLastSync(locale, status.lastSyncAt), lastError: syncErrorText(locale, status.lastError),
       };
     },
     'ui.requestCode': async (a: { serverUrl: string; email: string }) => account(await send('account.requestCode', a)),
@@ -439,7 +439,7 @@ export function createApi() {
     'ui.signOutOthers': async () => account(await send('account.signOutOthers', {})),
     'ui.linkSync': async (a: { serverUrl: string; accountId: string; token: string }) => {
       const r = await send('sync.link', { serverUrl: a.serverUrl.trim(), accountId: a.accountId.trim(), token: a.token.trim() });
-      if (!r.ok) throw new Error(`${tr('syncFail')} ${r.error ?? ''}`.trim());
+      if (!r.ok) throw new Error(`${tr('syncFail')} ${syncErrorText(locale, r.error)}`.trim());
       return {};
     },
     'ui.changePassword': async (a: { oldPassword: string; newPassword: string; confirm: string }) => {

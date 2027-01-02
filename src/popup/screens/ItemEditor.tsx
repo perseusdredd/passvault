@@ -8,7 +8,7 @@ import type { StringKey } from '../strings';
 import { Button, Field, PasswordField } from '../components';
 import {
   EDITABLE_TYPES, FIELD_KINDS, fieldInputType, fieldLabelKey, isLockedError, isSecretField, newId, newItem,
-  editorGenRequest, editorKeyAction, GEN_PREFS_KEY, ibanValid, parseGenPrefs, parseTags, prepareForSave, validateItem, withoutTotpTwin,
+  editorGenRequest, editorKeyAction, GEN_PREFS_KEY, ibanValid, parseGenPrefs, parseTags, prepareForSave, validateItem, withoutTotpTwin, withType,
 } from '../logic';
 
 const URI_MATCHES: Uri['match'][] = ['host', 'domain', 'startsWith', 'exact', 'regex', 'never'];
@@ -253,11 +253,7 @@ export function ItemEditor({ id, initialType = 'login', initialPassword, onCance
             {(p) => (
               <select {...p} className="input" value={item.type} onChange={(e) => {
                 const t = e.target.value as ItemType;
-                const next = newItem(t, item.vaultId, item.id, item.createdAt);
-                // keep what was already typed: title, notes, site and the fields both types have
-                const typed = new Map(item.sections.flatMap((s) => s.fields).map((f) => [f.id, f.value]));
-                for (const f of next.sections.flatMap((s) => s.fields)) f.value = typed.get(f.id) ?? f.value;
-                setItem({ ...next, title: item.title, ...(item.notes ? { notes: item.notes } : {}), ...(t === 'login' ? { uris: item.uris } : {}) });
+                setItem(withType(item, t));
                 if (t !== 'login') setTotpInput('');
               }}>
                 {EDITABLE_TYPES.map((t) => <option key={t} value={t}>{typeName(t)}</option>)}

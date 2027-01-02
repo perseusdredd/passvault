@@ -3,7 +3,7 @@ import { rpc } from '@/lib/rpc';
 import type { Settings } from '@core/models/settings';
 import { Button } from './Button';
 import {
-  errorMessage, formatLastSync, formatLinkKit, hasErrors, label, normalizeSyncInput,
+  errorMessage, formatLastSync, formatLinkKit, hasErrors, label, normalizeSyncInput, syncErrorText,
   validateSyncForm, type LinkKit, type StringKey, type SyncFormErrors,
 } from '../logic';
 
@@ -65,7 +65,7 @@ export function SyncSection({ locale }: { locale: Settings['locale'] }) {
         setCopied(false);
         setRegUrl('');
       } else {
-        setResult({ kind: 'error', msg: `${L('syncFail')} ${r.error ?? ''}`.trim() });
+        setResult({ kind: 'error', msg: `${L('syncFail')} ${syncErrorText(locale, r.error)}`.trim() });
       }
     });
   };
@@ -80,7 +80,7 @@ export function SyncSection({ locale }: { locale: Settings['locale'] }) {
         setLink({ serverUrl: '', accountId: '', token: '' });
         setResult({ kind: 'ok', msg: L('linkDone') });
       } else {
-        setResult({ kind: 'error', msg: `${L('syncFail')} ${r.error ?? ''}`.trim() });
+        setResult({ kind: 'error', msg: `${L('syncFail')} ${syncErrorText(locale, r.error)}`.trim() });
       }
     });
   };
@@ -88,7 +88,7 @@ export function SyncSection({ locale }: { locale: Settings['locale'] }) {
   const onNow = () =>
     void run(async () => {
       const r = await rpc('sync.now', {});
-      setResult(r.ok ? { kind: 'ok', msg: L('syncDone') } : { kind: 'error', msg: `${L('syncFail')} ${r.error ?? ''}`.trim() });
+      setResult(r.ok ? { kind: 'ok', msg: L('syncDone') } : { kind: 'error', msg: `${L('syncFail')} ${syncErrorText(locale, r.error)}`.trim() });
     });
 
   const onDisable = () =>
@@ -102,7 +102,7 @@ export function SyncSection({ locale }: { locale: Settings['locale'] }) {
       const { settings } = await rpc('settings.get', {});
       await rpc('settings.set', { patch: { sync: { ...settings.sync, enabled: true } } });
       const r = await rpc('sync.now', {});
-      setResult(r.ok ? { kind: 'ok', msg: L('syncDone') } : { kind: 'error', msg: `${L('syncFail')} ${r.error ?? ''}`.trim() });
+      setResult(r.ok ? { kind: 'ok', msg: L('syncDone') } : { kind: 'error', msg: `${L('syncFail')} ${syncErrorText(locale, r.error)}`.trim() });
     });
 
   const onCopy = async () => {
@@ -136,7 +136,7 @@ export function SyncSection({ locale }: { locale: Settings['locale'] }) {
             </span>
             {status.lastError && (
               <span className="pv-error">
-                {L('lastError')}: {status.lastError}
+                {L('lastError')}: {syncErrorText(locale, status.lastError)}
               </span>
             )}
           </>

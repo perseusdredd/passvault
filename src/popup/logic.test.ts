@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ItemMeta } from '@core/models/item';
 import {
   filterItems, unlockErrorText, groupItems, groupLetter, formatTotp, relativeTime, passwordStrength,
-  totpFraction, ringOffset, secondsUntil, totpUrgent, normalizeTotpInput, newItem,
+  totpFraction, ringOffset, secondsUntil, totpUrgent, normalizeTotpInput, newItem, withType,
   validateItem, withoutTotpTwin, prepareForSave, parseTags, fieldInputType, safeHref, hostOf, isLockedError,
   avatarHue, initialOf, sortItems, hasTotp, templateSections, typeLabel, ibanValid, EDITABLE_TYPES, groupFour, isGroupedField, editorKeyAction, parseSearch, visibleTags,
   relativeParts, strengthKey, sortHistory, formatTimestamp, shareErrorKind, validateShareLink, validateAccountId, accountShareErrorKind, normalizeInbox, shortAccountId, inboxBadge,
@@ -242,6 +242,19 @@ describe('editor logic', () => {
     expect(ibanValid('TR3300061005197864578413')).toBe(false); // TR must be 26 chars
     expect(ibanValid('1234')).toBe(false);
     expect(ibanValid('')).toBe(false);
+  });
+  it('another type keeps what was typed, added fields too', () => {
+    const it0 = newItem('login', 'v1', 'id1', 42);
+    it0.title = 'Bank';
+    it0.sections[0]!.fields[0]!.value = 'ada';
+    it0.sections[0]!.fields.push({ id: 'x9', label: 'Branch', kind: 'text', value: '12' });
+    const values = (i: typeof it0) => i.sections.flatMap((s) => s.fields).filter((f) => f.value).map((f) => f.value);
+    const note = withType(it0, 'secureNote');
+    expect([note.title, values(note)]).toEqual(['Bank', ['12']]);
+    const card = withType(it0, 'creditCard');
+    expect(values(card)).toEqual(['12']);
+    expect(values(withType(card, 'login'))).toEqual(['12']);
+    expect(card.sections.flatMap((s) => s.fields).filter((f) => f.id === 'password')).toEqual([]);
   });
   it('newItem is blank and valid-shaped', () => {
     const it = newItem('login', 'v1', 'id1', 42);

@@ -187,8 +187,9 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
   const clientIp = (req: IncomingMessage): string => {
     if (trustProxy) {
       const xff = req.headers['x-forwarded-for'];
-      const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim();
-      if (first) return first;
+      // the last entry is the one our proxy wrote; the ones before it can be sent by the client to get past the limits
+      const last = (Array.isArray(xff) ? xff.join(',') : xff)?.split(',').pop()?.trim();
+      if (last) return last;
     }
     return req.socket.remoteAddress ?? 'unknown';
   };

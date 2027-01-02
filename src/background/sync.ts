@@ -78,7 +78,9 @@ function errorText(e: unknown): string {
   if (e instanceof SyncError) return `${e.message} (${e.status})`; // fixed strings, no secrets
   // the master password changed on another device: same way out as a refused login, so the same code
   if (e instanceof Error && e.message === 'remote blob belongs to a different account') return 'account key changed (401)';
-  return 'sync error';
+  const name = e instanceof Error ? e.name : '';
+  if (name === 'QuotaExceededError') return 'storage-full';
+  return ['TypeError', 'AbortError', 'TimeoutError'].includes(name) ? 'network' : 'sync error'; // fetch fails with a TypeError
 }
 
 export function pollMinutes(pollSeconds: number): number {

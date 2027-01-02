@@ -309,7 +309,7 @@ export const strings = d({
   'share.linkLabel': { tr: 'Paylaşım bağlantısı', en: 'Share link' },
   'share.copyLink': { tr: 'Bağlantıyı kopyala', en: 'Copy link' },
   'share.noServer': {
-    tr: 'Paylaşım için bir senkronizasyon sunucusu gerekir. Önce ayarlardan senkronizasyonu etkinleştirin.',
+    tr: 'Paylaşım için bir eşitleme sunucusu gerekir. Önce ayarlardan eşitlemeyi etkinleştirin.',
     en: 'Sharing needs a sync server. Enable sync in settings first.',
   },
   'share.invalid': { tr: 'Sunucu geçersiz bir bağlantı döndürdü.', en: 'The server returned an invalid link.' },

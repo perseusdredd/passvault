@@ -193,6 +193,21 @@ export function formatLastSync(locale: Locale, ts: number | undefined): string {
   return new Date(ts).toLocaleString(locale === 'tr' ? 'tr-TR' : 'en-US');
 }
 
+/** A sync error code from the background, in words; codes without words stay as they are. */
+export function syncErrorText(locale: Locale, code: string | undefined): string {
+  if (!code) return '';
+  const status = Number(/\((\d+)\)$/.exec(code)?.[1] ?? 0);
+  if (code === 'network') return label(locale, 'syncErrOffline');
+  if (code === 'storage-full') return label(locale, 'syncErrFull');
+  if (code === 'invalid server url') return label(locale, 'urlInvalid');
+  if (code === 'locked') return label(locale, 'vaultLocked');
+  if (status === 401) return label(locale, 'syncErrSignedOut');
+  if (status === 413) return label(locale, 'syncErrTooLarge');
+  if (status === 429) return label(locale, 'syncErrBusy');
+  if (status >= 500) return label(locale, 'syncErrServer');
+  return code;
+}
+
 // -------------------------------------------------------------- import/export
 
 export type ImportParse =

@@ -421,6 +421,19 @@ export function newItem(type: ItemType, vaultId: string, id: string, now: number
   };
 }
 
+/** The new item as another type: what was typed stays (title, notes, site, fields both types have, added fields). */
+export function withType(item: VaultItem, type: ItemType): VaultItem {
+  const next = newItem(type, item.vaultId, item.id, item.createdAt);
+  const typed = new Map(item.sections.flatMap((s) => s.fields).map((f) => [f.id, f.value]));
+  for (const f of next.sections.flatMap((s) => s.fields)) f.value = typed.get(f.id) ?? f.value;
+  const known = new Set([item.type, type].flatMap((x) => templateSections(x).flatMap((s) => s.fields.map((f) => f.id))));
+  const added = item.sections.flatMap((s) => s.fields).filter((f) => !known.has(f.id));
+  if (added.length) next.sections = next.sections[0]
+    ? [{ ...next.sections[0], fields: [...next.sections[0].fields, ...added] }, ...next.sections.slice(1)]
+    : [{ id: 'main', fields: added }];
+  return { ...next, title: item.title, ...(item.notes ? { notes: item.notes } : {}), ...(type === 'login' ? { uris: item.uris } : {}) };
+}
+
 export function fieldInputType(
   kind: FieldKind,
   concealed?: boolean,

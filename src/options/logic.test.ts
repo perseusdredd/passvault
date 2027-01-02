@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS } from '@core/models/settings';
 import {
   clampAutoLock, clampPoll, clampClipboard, isValidHttpUrl, diff, formReducer,
   initialFormState, sanitize, validateSync, formatMinutes, formatSeconds, isEmptyPatch,
-  validateSyncForm, hasErrors, formatLinkKit, normalizeSyncInput, formatLastSync,
+  validateSyncForm, hasErrors, formatLinkKit, normalizeSyncInput, formatLastSync, syncErrorText,
   guessGenericMapping, parseImport, parseImportFile, parseEncryptedImport, previewItems, exportFileMeta, label, typeCountsText,
   validateChangePassword, passwordStrength, classifyChangePw, tagCounts,
 } from './logic';
@@ -96,6 +96,13 @@ describe('sync form', () => {
       .toEqual({ serverUrl: 'https://a.b', accountId: 'id', token: 't' });
     expect(formatLinkKit({ serverUrl: 'https://a.b', accountId: 'acc', token: 'tok' }))
       .toBe(['Server: https://a.b', 'Account ID: acc', 'Token: tok'].join(String.fromCharCode(10)));
+  });
+  it('sync errors are shown in words', () => {
+    expect(syncErrorText('en', undefined)).toBe('');
+    expect(syncErrorText('en', 'network')).toBe('could not reach the server');
+    expect(syncErrorText('en', 'pull failed (502)')).toBe('the server has a problem');
+    expect(syncErrorText('en', 'account key changed (401)')).toBe('this device was signed out, sign in again');
+    expect(syncErrorText('en', 'sync conflict persisted after retry (409)')).toBe('sync conflict persisted after retry (409)');
   });
   it('formatLastSync', () => {
     expect(formatLastSync('en', undefined)).toBe(label('en', 'never'));

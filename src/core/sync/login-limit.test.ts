@@ -21,6 +21,20 @@ const kdf = { algo: 'argon2id', salt: 'c2FsdHNhbHRzYWx0c2FsdA==', memoryKiB: 655
 const authKey = 'A'.repeat(43);
 const wrongKey = 'B'.repeat(43);
 
+describe('the client IP behind a proxy', () => {
+  it('is the address the proxy added, not one the client claims', async () => {
+    const s = await startServer(0, { serverSecret: 't', trustProxy: true, rateLimits: { loginsPerMin: 2 } });
+    const login = (xff: string, n: number) => fetch(`http://127.0.0.1:${s.port}/v1/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': xff }, body: JSON.stringify({ email: `a${n}@example.com`, authKey: wrongKey }),
+    }).then((r) => r.status);
+    const got = [];
+    for (let i = 0; i < 3; i++) got.push(await login(`10.9.9.${i}, 203.0.113.5`, i));
+    expect(got).toEqual([401, 401, 429]);
+    expect(await login('203.0.113.6', 4)).toBe(401);
+    s.close();
+  });
+});
+
 describe('login guessing from many IPs', () => {
   it('limits wrong guesses per target email, whatever the source IP, and leaves other accounts alone', async () => {
     for (const email of ['victim@example.com', 'other@example.com']) {
