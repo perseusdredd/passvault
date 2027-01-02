@@ -204,20 +204,25 @@ describe('master password change on a synced device', () => {
     expect((await b.call('sync.now', {})).error).toMatch(/\(401\)$/);
   });
 
-  it('server without the one-step endpoint: two steps, undone when the second fails', async () => {
+  it('says so when the connection dies mid-change; the new password then signs this device in again', async () => {
+    const a = await signedUp('unknown@example.com');
+    let gone = false;
+    intercept([[/rekey$/, async (go) => { await go(); gone = true; return offline(); }], [/./, (go) => (gone ? offline() : go())]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: false, error: 'rekey-unknown' });
+    globalThis.fetch = realFetch;
+    expect((await a.call('sync.now', {})).error).toMatch(/\(401\)$/);
+    expect(await a.call('account.relogin', { masterPassword: 'new' })).toEqual({ ok: true });
+    expect((await a.call('sync.now', {})).ok).toBe(true);
+    expect(await a.unlocksWith('new')).toBe(true);
+  });
+
+  it('a server without the endpoint changes nothing', async () => {
     const a = await signedUp('old-server@example.com');
-    const notFound = async () => new Response('{}', { status: 404 });
-    intercept([[/accounts.*rekey$/, notFound], [/auth\/rekey$/, offline]]);
-    expect(await a.call('vault.changePassword', change)).toEqual({ ok: false, error: 'sync-first' });
+    intercept([[/accounts.*rekey$/, async () => new Response('{}', { status: 404 })]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: false, error: 'server-old' });
     globalThis.fetch = realFetch;
     expect(await a.unlocksWith('old')).toBe(true);
-    expect((await a.call('sync.now', {})).ok).toBe(true);
     expect(await a.opensWith('old')).toBe(true);
-
-    intercept([[/accounts.*rekey$/, notFound]]);
-    expect(await a.call('vault.changePassword', change)).toEqual({ ok: true });
-    globalThis.fetch = realFetch;
-    expect(await a.opensWith('new')).toBe(true);
   });
 
   it('signed out of sync: only this device changes, and it says so', async () => {

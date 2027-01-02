@@ -391,6 +391,58 @@ describe('sync integrity', () => {
     expect(seen).toContain('from-a');
   });
 
+  it('each side added something else to the same item: nothing is dropped', async () => {
+    const { a, b, id } = await pair();
+    await a.updateItem(id, (i) => ({
+      ...i, tags: [...i.tags, 'from-a'], uris: [...i.uris, { href: 'https://a.example', match: 'domain' }],
+      sections: [...i.sections.map((s) => ({ ...s, fields: [...s.fields, { id: 'n1', label: 'PIN', kind: 'password' as const, value: '1234' }] })), { id: 'x', title: 'Extra', fields: [] }],
+    }));
+    await tick();
+    await b.updateItem(id, (i) => ({ ...withPw(i, 'NEW'), tags: [...i.tags, 'from-b'], uris: [...i.uris, { href: 'https://b.example', match: 'domain' }] }));
+    await a.importBlob(await exportOrFail(b));
+    const it = (await a.getItem(id))!;
+    expect([pw(it), it.sections[0]!.fields.at(-1)!.value, it.sections.length]).toEqual(['NEW', '1234', 2]);
+    expect(it.tags.filter((t) => t.startsWith('from-')).sort()).toEqual(['from-a', 'from-b']);
+    expect(it.uris.slice(-2).map((u) => u.href).sort()).toEqual(['https://a.example', 'https://b.example']);
+  });
+
+  it('two devices that merged or saved on top of the same version at once do not take each other for the same', async () => {
+    for (const ahead of [false, true]) {
+      const storageA = new MemStorage();
+      const a = mk(storageA);
+      await a.create('pw');
+      const { id } = await a.saveItem(login());
+      const [b, c] = [0, 0].map(() => mk(new MemStorage()));
+      const sk = (await storageA.loadSecretKey())!;
+      for (const s of [b!, c!]) { expect(await s.adopt(await exportOrFail(a), sk, 'pw')).toBe(true); expect(await s.unlock('pw')).toBe(true); }
+      const editA = async () => { await a.updateItem(id, (i) => withPw(i, 'NEW-A')); await a.addAttachment(id, { name: 'a.pdf', mime: '', dataB64: 'AAAA' }); };
+      const editC = async () => { await c!.updateItem(id, (i) => ({ ...i, title: 'NEW-C' })); await c!.addAttachment(id, { name: 'c.pdf', mime: '', dataB64: 'AAAA' }); };
+      if (ahead) {
+        // b's clock is 3 hours fast: whoever edits after it gets "its time + 1"
+        const real = Date.now;
+        Date.now = () => real() + 3 * 3600_000;
+        try { await b!.updateItem(id, (i) => ({ ...i, notes: 'b' })); } finally { Date.now = real; }
+        for (const s of [a, c!]) await s.importBlob(await exportOrFail(b!));
+        await Promise.all([editA(), editC()]);
+      } else {
+        await Promise.all([editA(), editC()]);
+        await tick();
+        await b!.updateItem(id, (i) => ({ ...i, notes: 'b' }));
+        for (const s of [a, c!]) await s.importBlob(await exportOrFail(b!));
+      }
+      // both hold a merge of their own; now they meet, at the same moment
+      const [fromA, fromC] = [await exportOrFail(a), await exportOrFail(c!)];
+      await Promise.all([a.importBlob(fromC), c!.importBlob(fromA)]);
+      await b!.importBlob(await exportOrFail(a));
+      const settled = (await a.getItem(id))!.updatedAt;
+      await a.importBlob(await exportOrFail(c!));
+      for (const s of [a, b!, c!]) {
+        const it = (await s.getItem(id))!;
+        expect([pw(it), it.title, it.notes, it.attachments!.map((f) => f.name).sort(), it.updatedAt]).toEqual(['NEW-A', 'NEW-C', 'b', ['a.pdf', 'c.pdf'], settled]);
+      }
+    }
+  });
+
   it('a plain newer version is taken as is, and a replayed old one is ignored', async () => {
     const { a, b, id, snap1 } = await pair();
     await a.updateItem(id, (i) => withPw(i, 'x1'));

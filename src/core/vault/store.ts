@@ -8,6 +8,7 @@ import { foldSearch } from '@core/models/tag';
 import { isHotp, parseOtpauth } from '@core/totp';
 import { cryptoEngine } from '@core/crypto/engine';
 import type { B64, KdfParams, RawKey, Sealed } from '@core/crypto/types';
+import { b64encode } from '@core/crypto/b64';
 import type { ItemMeta, Uri, Vault, VaultItem } from '@core/models/item';
 import type { LockState } from '@/lib/rpc';
 import { registrableDomain } from './psl';
@@ -70,24 +71,48 @@ export function b64DecodedLength(s: string): number {
   return Math.floor((t.length * 3) / 4);
 }
 
-/** Every earlier version this copy grew out of, by its save time, oldest first. */
-function lineageOf(i: VaultItem): number[] {
-  return [...new Set([...(i.lineage ?? []), ...(i.history ?? []).map((h) => h.at)])].sort((a, b) => a - b);
+/**
+ * Id of a version. The save time alone is not enough: two devices that build on the same version can get the same one.
+ * Copies last saved by an app version without ids are known by their save time.
+ */
+const versionId = (at: number): string => `${at}-${b64encode(crypto.getRandomValues(new Uint8Array(6)))}`;
+const timeOf = (v: string): number => parseFloat(v);
+const ownId = (i: VaultItem): string => {
+  const last = i.lineage?.at(-1);
+  return typeof last === 'string' && timeOf(last) === i.updatedAt ? last : String(i.updatedAt);
+};
+const histId = (h: NonNullable<VaultItem['history']>[number]): string => h.v ?? String(h.at);
+const byTime = (a: string, b: string): number => timeOf(a) - timeOf(b) || (a < b ? -1 : a > b ? 1 : 0);
+
+/** Every earlier version this copy grew out of, oldest first. */
+function lineageOf(i: VaultItem): string[] {
+  const own = ownId(i);
+  return [...new Set([...(i.lineage ?? []).map(String), ...(i.history ?? []).map(histId)])].filter((v) => v !== own).sort(byTime);
 }
 
 /** Two devices changed the item without seeing each other's change: neither copy grew out of the other. */
 function diverged(a: VaultItem, b: VaultItem, maxHistory: number): boolean {
-  if (a.updatedAt === b.updatedAt) return false;
+  if (ownId(a) === ownId(b)) return false;
   const knows = (x: VaultItem, y: VaultItem) => {
     const l = lineageOf(x);
     // no record at all (history cleared by an older app version), or older than a list that was cut off: assume an ancestor
-    return l.length === 0 || l.includes(y.updatedAt) || (l.length >= maxHistory && y.updatedAt < l[0]!);
+    return l.length === 0 || l.includes(ownId(y)) || l.includes(String(y.updatedAt)) || (l.length >= maxHistory && y.updatedAt < timeOf(l[0]!));
   };
   return !knows(a, b) && !knows(b, a);
 }
 
 const MERGE_KEYS = ['type', 'title', 'tags', 'favorite', 'archived', 'uris', 'sections', 'notes', 'totp', 'passkey', 'faviconUrl'] as const;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Three-way merge of a list: `win` in its order, with what only `lose` added, changed or removed since `base`. */
+function mergeList<T>(win: T[], lose: T[], base: T[], key: (t: T) => string): T[] {
+  const index = (list: T[]) => new Map(list.map((t) => [key(t), t]));
+  const [w, l, b] = [index(win), index(lose), index(base)];
+  return [
+    ...win.flatMap((t) => (b.has(key(t)) && same(t, b.get(key(t))) ? (l.has(key(t)) ? [l.get(key(t))!] : []) : [t])),
+    ...lose.filter((t) => !w.has(key(t)) && !b.has(key(t))),
+  ];
+}
 
 /** `win` plus whatever only `lose` changed since `base`, their last common version. What both changed stays as in `win`. */
 function mergeCopies(win: VaultItem, lose: VaultItem, base: VaultItem | null): VaultItem {
@@ -99,13 +124,16 @@ function mergeCopies(win: VaultItem, lose: VaultItem, base: VaultItem | null): V
         else Object.assign(out, { [k]: lose[k] });
       }
     }
-    if (same(out.sections, win.sections)) {
-      // both may have changed different fields of the same item (one the username, one the password)
-      const fields = (i: VaultItem) => new Map(i.sections.flatMap((s) => s.fields).map((f) => [f.id, f]));
-      const [b, l] = [fields(base), fields(lose)];
-      out.sections = win.sections.map((s) => ({
-        ...s, fields: s.fields.map((f) => (l.has(f.id) && same(f, b.get(f.id)) && !same(l.get(f.id), f) ? l.get(f.id)! : f)),
-      }));
+    // both changed the same part: put the two changes together
+    const both = (k: (typeof MERGE_KEYS)[number]) => !same(win[k], base[k]) && !same(lose[k], base[k]);
+    if (both('tags')) out.tags = mergeList(win.tags, lose.tags, base.tags, (x) => x);
+    if (both('uris')) out.uris = mergeList(win.uris, lose.uris, base.uris, (u) => u.href);
+    if (both('sections')) {
+      // within one section too: one changed the username, the other the password or added a field
+      out.sections = mergeList(win.sections, lose.sections, base.sections, (s) => s.id).map((s) => {
+        const [l, b] = [lose, base].map((i) => i.sections.find((x) => x.id === s.id));
+        return l && b && win.sections.includes(s) ? { ...s, fields: mergeList(s.fields, l.fields, b.fields, (f) => f.id) } : s;
+      });
     }
   }
   // history holds no files, so a removal cannot be told from an addition: keep them all
@@ -1012,7 +1040,7 @@ export class PassVaultStore implements VaultStore {
         updatedAt: prior ? Math.max(now, prior.updatedAt + 1) : now,
         history,
       };
-      if (prior) next.lineage = [...lineageOf(prior), prior.updatedAt].slice(-MAX_LINEAGE);
+      next.lineage = [...(prior ? [...lineageOf(prior), ownId(prior)] : []), versionId(next.updatedAt)].slice(-MAX_LINEAGE);
       const files = prior && !opts.files ? prior.attachments : attachments;
       if (files?.length) next.attachments = files;
 
@@ -1029,7 +1057,7 @@ export class PassVaultStore implements VaultStore {
   /** History entry of an item. Attachments are left out (they would multiply the blob size by maxHistory). */
   private async snapshot(itemKey: RawKey, item: VaultItem): Promise<NonNullable<VaultItem['history']>[number]> {
     const { history: _h, attachments: _a, lineage: _l, ...snap } = item;
-    return { at: item.updatedAt, snapshot: await this.sealJson(itemKey, snap, histAad(item.id)) };
+    return { at: item.updatedAt, v: ownId(item), snapshot: await this.sealJson(itemKey, snap, histAad(item.id)) };
   }
 
   private async openSnapshot(itemKey: RawKey, id: string, s: Sealed): Promise<VaultItem> {
@@ -1182,21 +1210,24 @@ export class PassVaultStore implements VaultStore {
     const common = wl.filter((at) => ll.includes(at));
     const snaps = [...(win.history ?? []), ...(lose.history ?? [])];
     let base: VaultItem | null = null;
-    for (const at of common.reverse()) {
-      const s = snaps.find((h) => h.at === at);
+    for (const v of common.reverse()) {
+      const s = snaps.find((h) => histId(h) === v);
       if (!s) continue;
       base = await this.openSnapshot(ik, win.id, s.snapshot).catch(() => null);
       break;
     }
     const merged = mergeCopies(win, lose, base);
     // a version one side knows of but no longer holds was cleared there ("delete history"): do not bring it back
-    const cleared = (line: number[], i: VaultItem) => new Set(line.filter((at) => !i.history?.some((h) => h.at === at)));
+    const cleared = (line: string[], i: VaultItem) => new Set(line.filter((v) => !i.history?.some((h) => histId(h) === v)));
     const [wc, lc] = [cleared(wl, win), cleared(ll, lose)];
-    const kept = new Map(snaps.filter((h) => !wc.has(h.at) && !lc.has(h.at)).map((h) => [h.at, h]));
-    for (const i of [lose, win]) kept.set(i.updatedAt, await this.snapshot(ik, i));
+    const kept = new Map(snaps.filter((h) => !wc.has(histId(h)) && !lc.has(histId(h))).map((h) => [histId(h), h]));
+    const parents = [ownId(lose), ownId(win)];
+    for (const i of [lose, win]) kept.set(ownId(i), await this.snapshot(ik, i));
     merged.history = [...kept.values()].sort((a, b) => a.at - b.at).slice(-this.maxHistory);
-    merged.lineage = [...new Set([...wl, ...ll, win.updatedAt, lose.updatedAt])].sort((a, b) => a - b).slice(-MAX_LINEAGE);
     merged.updatedAt = Math.max(win.updatedAt, lose.updatedAt) + 1;
+    // two devices merging the same two copies at the same moment make the same version, so its id comes from them
+    const id = `${merged.updatedAt}-${(await sha256Hex(parents.sort().join())).slice(0, 12)}`;
+    merged.lineage = [...[...new Set([...wl, ...ll, ...parents])].sort(byTime), id].slice(-MAX_LINEAGE);
     merged.createdAt = Math.min(win.createdAt, lose.createdAt);
     return merged;
   }
@@ -1278,7 +1309,8 @@ export class PassVaultStore implements VaultStore {
         if (local && lit) {
           const mine = await this.openItem(lit).catch(() => null); // damaged local copy: the usual rule below decides
           if (mine && diverged(mine, item, this.maxHistory)) {
-            const merged = local.updatedAt >= rUpdated ? await this.mergeDiverged(mine, item, ik) : await this.mergeDiverged(item, mine, ik);
+            const newer = local.updatedAt === rUpdated ? ownId(mine) > ownId(item) : local.updatedAt > rUpdated; // both devices pick the same
+            const merged = newer ? await this.mergeDiverged(mine, item, ik) : await this.mergeDiverged(item, mine, ik);
             accepted.push(await this.sealEntry({ ...merged, vaultId: mine.vaultId }, ik, this.vaultKey(mine.vaultId), Math.max(local.ver, m.ver) + 1));
             if (tomb) tombs.delete(r.id);
             continue;

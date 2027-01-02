@@ -383,20 +383,22 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
           // The server login is derived from the password, and the server copy is replaced: merge other devices'
           // changes in first, then change both places together. One more try when a device synced in between.
           const signedIn = await account.signedIn();
-          let loginMoved = signedIn;
-          const change = async (): Promise<boolean | 'sync-first'> => {
+          const change = async (): Promise<boolean | 'sync-first' | 'rekey-unknown' | 'server-old'> => {
             if (!signedIn) return store.changeMasterPassword(oldPassword, newPassword);
             if (!(await sync.now()).ok) return 'sync-first';
             let refused = false;
             return store.changeMasterPassword(oldPassword, newPassword, async (next, authKey) => {
               refused = true;
-              loginMoved = await account.rekey(next, authKey, sync.version());
+              await account.rekey(next, authKey, sync.version());
               refused = false;
-            }).catch((e) => { if (refused) return 'sync-first'; throw e; });
+            }).catch((e: Error) => {
+              if (!refused) throw e;
+              return e.message === 'rekey-unknown' || e.message === 'server-old' ? e.message : 'sync-first';
+            });
           };
           let ok = await change();
           if (ok === 'sync-first') ok = await change();
-          if (ok === 'sync-first') return { ok: false, error: 'sync-first' };
+          if (typeof ok === 'string') return { ok: false, error: ok };
           if (!ok) {
             await throttle.recordFailure();
             return { ok: false, error: 'wrong-password' };
@@ -406,7 +408,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
           // so a stale sealed password can never unlock the vault.
           try { await chrome.storage.local.remove('pv:quick'); } catch { /* best effort */ }
           // signed out of sync here: the account keeps the old password until this device signs in again
-          if (!loginMoved && (await account.linked())) return { ok: true, error: 'account-rekey-failed' };
+          if (!signedIn && (await account.linked())) return { ok: true, error: 'account-rekey-failed' };
           return { ok: true };
         } catch (e) {
           if (e instanceof Error && e.message === 'vault is locked') return { ok: false, error: 'locked' };

@@ -195,10 +195,11 @@ export function createAccount(deps: Deps) {
 
     /**
      * Put the re-keyed vault and the login that goes with it on the server, over `version` (what the caller
-     * just merged). Throws when the server kept the old pair, so the caller keeps the old password.
-     * False: it has the new vault but still the old login. Other devices must sign in again.
+     * just merged). Throws when the server kept the old pair, so the caller keeps the old password; 'rekey-unknown'
+     * when nobody can tell, 'server-old' for a server without this endpoint (two separate calls could leave an
+     * account that no password opens). Other devices must sign in again.
      */
-    async rekey(blob: AccountBlob, authKey: string, version: number): Promise<boolean> {
+    async rekey(blob: AccountBlob, authKey: string, version: number): Promise<void> {
       const a = await load();
       const token = await deps.token();
       if (!a || !token) throw new Error('not-linked');
@@ -210,22 +211,12 @@ export function createAccount(deps: Deps) {
         r = await post(a.serverUrl, `/v1/accounts/${encodeURIComponent(a.accountId)}/rekey`, body, token);
       } catch (e) {
         // the answer got lost: the server copy tells whether the change was made
-        if ((await client.pull())?.blob.kdf.salt === blob.kdf.salt) return true;
+        const now = await client.pull().catch(() => { throw new Error('rekey-unknown'); });
+        if (now?.blob.kdf.salt === blob.kdf.salt) return;
         throw e;
       }
-      if (r.ok) return true;
-      if (r.status !== 404) throw new Error(`rekey refused (${r.status})`);
-
-      // shortcut: a server without the one-step endpoint gets two steps; drop this once no such server is in use
-      const before = await client.pull();
-      if (before && before.version !== version) throw new Error('rekey refused (409)');
-      const pushed = await client.push(blob, version);
-      if ('conflict' in pushed) throw new Error('rekey refused (409)');
-      const login = await post(a.serverUrl, '/v1/auth/rekey', { email: a.email, accountId: a.accountId, kdf: blob.kdf, authKey }, token).catch(() => null);
-      if (login?.ok) return true;
-      const back = before ? await client.push(before.blob, pushed.version).catch(() => null) : null;
-      if (!back || 'conflict' in back) return false;
-      throw new Error('rekey refused (login)');
+      if (r.status === 404) throw new Error('server-old');
+      if (!r.ok) throw new Error(`rekey refused (${r.status})`);
     },
   };
 }
