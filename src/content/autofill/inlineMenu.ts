@@ -18,8 +18,12 @@ interface MenuState {
   index: number;
   /** rows fully on screen, since when */
   seen: Map<Element, number>;
-  /** when the menu opened or last moved */
+  /** when the menu opened or last moved, and where it was then */
   placedAt: number;
+  place: string;
+  /** when the mouse came over the menu (a finger has no such moment) */
+  enteredAt: number | undefined;
+  strict: boolean;
   onPick: (item: MenuItem) => void;
   cleanup: () => void;
 }
@@ -36,9 +40,9 @@ const CSS = `
  box-shadow:0 6px 24px rgba(0,0,0,.2);padding:4px;box-sizing:border-box;max-height:min(320px,50vh);overflow-y:auto}
 .row{padding:6px 8px;border-radius:6px;cursor:pointer;display:flex;flex-direction:column}
 .row[aria-selected=true],.row:hover{background:#e8f0fe}
-.t{font-weight:600}.s{color:#666;font-size:12px}
+.t{font-weight:600}.s,.note{color:#666;font-size:12px}.note{padding:6px 8px}
 @media (prefers-color-scheme:dark){.menu{background:#1f1f24;color:#eee;border-color:#3a3a42}
- .row[aria-selected=true],.row:hover{background:#2b3a55}.s{color:#aaa}}`;
+ .row[aria-selected=true],.row:hover{background:#2b3a55}.s,.note{color:#aaa}}`;
 
 /**
  * Host element lives in the page DOM, so page CSS applies to it. Reset with
@@ -112,10 +116,13 @@ function createRow(item: MenuItem): HTMLElement {
 function position(menu: HTMLElement, anchor: HTMLElement): void {
   const r = anchor.getBoundingClientRect();
   menu.style.minWidth = `${Math.min(320, Math.max(220, r.width))}px`;
-  const { offsetWidth: w, offsetHeight: h } = menu;
-  menu.style.left = `${Math.max(0, Math.min(r.left, innerWidth - w))}px`;
-  // below the field; above it when only that side has room
-  const above = r.bottom + 2 + h > innerHeight && r.top - 2 - h >= 0;
+  menu.style.maxHeight = '';
+  menu.style.left = `${Math.max(0, Math.min(r.left, innerWidth - menu.offsetWidth))}px`;
+  // below the field; above it when it only fits there, or fits nowhere and that side has more room
+  const [under, over] = [innerHeight - r.bottom - 4, r.top - 4];
+  const above = menu.offsetHeight > under && over > under;
+  menu.style.maxHeight = `${Math.max(60, Math.min(320, innerHeight / 2, above ? over : under))}px`; // every row can be scrolled into view
+  const h = menu.offsetHeight;
   menu.style.top = `${above ? r.top - 2 - h : r.bottom + 2}px`;
 }
 
@@ -132,7 +139,7 @@ function createRows(items: MenuItem[]): HTMLElement[] {
     row.addEventListener('mousedown', (e) => {
       e.preventDefault();
       if (!e.isTrusted) return; // ignore synthetic clicks from the page (L4)
-      pick(i);
+      pick(i, true);
     });
     row.addEventListener('click', (e) => {
       e.preventDefault();
@@ -142,15 +149,35 @@ function createRows(items: MenuItem[]): HTMLElement[] {
   return rows;
 }
 
-function pick(i: number): void {
+const placeOf = (list: HTMLElement): string => { const r = list.getBoundingClientRect(); return `${r.left},${r.top}`; };
+
+function pick(i: number, byPointer = false): void {
   const s = state;
   const item = s?.items[i];
   if (!s || !item) return;
+  const now = performance.now();
   const since = s.seen.get(s.rows[i]!);
-  if (since === undefined || performance.now() - Math.max(since, s.placedAt) < MIN_SEEN_MS) return;
+  // strict: the page may also move a frame around this whole document, which only the mouse notices
+  const entered = s.strict && byPointer ? (s.enteredAt ??= now) : 0;
+  if (since === undefined || placeOf(s.list) !== s.place || now - Math.max(since, s.placedAt, entered) < MIN_SEEN_MS) {
+    select(s, i); // shows that the click arrived; the next one counts
+    if (since === undefined && now - s.placedAt > 1000) explain(s);
+    return;
+  }
   const cb = s.onPick;
   hideInlineMenu();
   cb(item);
+}
+
+/** A page effect (or something lying on top) keeps the browser from confirming that the menu is visible. */
+function explain(s: MenuState): void {
+  if (s.list.querySelector('.note')) return;
+  const note = document.createElement('div');
+  note.className = 'note';
+  note.textContent = navigator.language.toLowerCase().startsWith('tr')
+    ? 'Sayfa bu listenin üstünü örtüyor olabilir, bu yüzden doldurulmadı. Değeri PassVault penceresinden kopyala.'
+    : 'The page may be covering this list, so nothing was filled. Copy the value from the PassVault window.';
+  s.list.append(note);
 }
 
 function onKey(e: KeyboardEvent): void {
@@ -194,6 +221,14 @@ export function showInlineMenu(
     position(list, anchorEl);
     if (state && list.style.top + list.style.left !== before) state.placedAt = performance.now();
   };
+  // the page can move the menu without a scroll or resize (a transform): that restarts the wait too
+  let frame = 0;
+  const watch = () => {
+    const place = placeOf(list);
+    if (state && place !== state.place) Object.assign(state, { place, placedAt: performance.now() });
+    frame = requestAnimationFrame(watch);
+  };
+  list.addEventListener('pointerenter', (e) => { if (state && e.isTrusted) state.enteredAt = e.pointerType === 'mouse' ? performance.now() : 0; });
   const seen = new Map<Element, number>();
   const io = new IntersectionObserver((entries) => {
     for (const e of entries) {
@@ -223,8 +258,9 @@ export function showInlineMenu(
   window.addEventListener('resize', reposition);
 
   state = {
-    host, list, items, rows, index: -1, seen, placedAt: performance.now(), onPick,
+    host, list, items, rows, index: -1, seen, placedAt: performance.now(), place: '', enteredAt: undefined, strict, onPick,
     cleanup: () => {
+      cancelAnimationFrame(frame);
       mo.disconnect();
       io.disconnect();
       document.removeEventListener('focusin', onFocusIn, true);
@@ -235,8 +271,12 @@ export function showInlineMenu(
       window.removeEventListener('resize', reposition);
     },
   };
-  (document.body ?? document.documentElement).appendChild(host);
+  // a modal dialog makes everything outside it unusable
+  (anchorEl.closest('dialog[open]') ?? document.body ?? document.documentElement).appendChild(host);
+  // the top layer: an opacity, filter or transform on the page's body does not reach it
+  if (typeof host.showPopover === 'function') { host.popover = 'manual'; host.showPopover(); }
   position(list, anchorEl); // needs the size, so only once it is in the page
+  watch();
   rows.forEach((row) => io.observe(row));
 }
 

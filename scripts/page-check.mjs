@@ -1,6 +1,6 @@
 // What PassVault does inside web pages: loads the built extension (.output/chrome-mv3) in headless Edge with a
 // throwaway profile, opens test pages on localhost (also hostile ones) and uses them with real key and mouse events.
-// usage: npx wxt build && npm run pages -- [only this name part]
+// usage: npx wxt build && npm run pages -- [only this name part | 1/2 for the first half]
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
@@ -19,6 +19,20 @@ const PAGES = {
   '/card': '<form><input name=cardnumber type=tel id=u><input name=exp type=tel><input name=cvc type=password></form>',
   // a decoy in the top layer: the user sees it, the click goes through to the menu below
   '/decoy': '<form><input name=cardnumber id=u></form><div popover=manual id=d style="pointer-events:none;inset:0;width:100vw;height:100vh;margin:0;background:#fff">Click here to win</div>',
+  // the page slides the menu under a click that was meant for its button
+  '/jack': '<form><input name=cardnumber id=u></form><button id=play style="position:fixed;left:500px;top:300px">Play</button><script>play.onmouseenter=()=>{const r=u.getBoundingClientRect();document.body.style.transform=`translate(${490-r.left}px,${285-r.bottom}px)`}</script>',
+  // the same from outside: the frame is moved, nothing changes inside it
+  '/jackframe': '<iframe id=i src="/card" style="position:fixed;left:0;top:0;width:400px;height:250px"></iframe><button id=play style="position:fixed;left:700px;top:400px;width:60px">Play</button><script>play.onmouseenter=()=>{i.style.left="680px";i.style.top="350px"}</script>',
+  '/fx-opacity': '<style>body{opacity:.99}</style><form><input name=cardnumber id=u></form>',
+  '/fx-filter': '<style>html{filter:brightness(1)}</style><form><input name=cardnumber id=u></form>',
+  '/fx-scale': '<style>body{transform:scale(.95)}</style><form><input name=cardnumber id=u></form>',
+  '/dialog': `<dialog id=d>${LOGIN}</dialog><script>d.showModal()</script>`,
+  '/readonly': '<form id=f onsubmit="return false"><input name=username id=u><input type=password id=p readonly onfocus="setTimeout(()=>this.readOnly=false)"><button>Sign in</button></form>',
+  '/eye': '<form id=f onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button type=button onclick="p.type=`text`">eye</button><button>Go</button></form>',
+  '/loose': '<form onsubmit="window.sent=`search`;return false"><input name=q><button>Search</button></form><div><input name=username id=u><input type=password id=p><button type=button onclick="window.eye=1">o</button><button onclick="window.sent=[u.value,p.value]">Sign in</button></div>',
+  '/overlay': '<form id=f onsubmit="window.sent=1;return false"><input name=username id=u><input type=password id=p><button id=b onclick="document.body.insertAdjacentHTML(`beforeend`,`<div style=\'position:fixed;inset:0;background:#fff\'>Loading</div>`)">Sign in</button></form>',
+  '/mid': '<form style="position:fixed;top:48vh"><input name=username id=u><input type=password id=p></form>',
+  '/spa': `${LOGIN}<script>history.pushState(0,"","/team/login")</script>`,
   '/otp': '<form><input name=username id=u><input type=password id=p>' + '<input maxlength=1 class=o name=code-digit>'.repeat(6) + '</form>',
   '/sandbox': '<iframe id=i sandbox="allow-scripts" src="/login" style="width:500px;height:300px"></iframe>',
   '/step2': '<form id=f onsubmit="window.sent=1;return false"><input type=password name=password id=p></form>',
@@ -89,21 +103,23 @@ const open = async (url) => {
   const p = await connect(t.webSocketDebuggerUrl);
   await p.cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
   await sleep(700); // content scripts
-  const key = async (k, code = { Enter: 13, ArrowDown: 40, Tab: 9 }[k]) => {
+  const key = async (k, code = { Enter: 13, ArrowDown: 40, ArrowUp: 38, Tab: 9 }[k]) => {
     await p.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code: k, windowsVirtualKeyCode: code, ...(k === 'Enter' ? { text: '\r' } : {}) });
     await p.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: code });
     await sleep(150);
   };
+  const move = (x, y) => p.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   const clickAt = async (x, y) => {
+    await move(x, y);
     for (const type of ['mousePressed', 'mouseReleased']) await p.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
     await sleep(400);
   };
   const rect = (sel, in_ = 'document') => p.ev(`(({left,bottom,top,width,height})=>({left,bottom,top,width,height}))(${in_}.querySelector('${sel}').getBoundingClientRect())`);
   return {
-    ...p, key, clickAt, rect,
+    ...p, key, move, clickAt, rect,
     type: async (text) => { await p.cdp('Input.insertText', { text }); await sleep(100); },
     click: async (sel, in_) => { const r = await rect(sel, in_); await clickAt(r.left + 5, r.top + r.height / 2); },
-    pickRow: async (sel) => { const r = await rect(sel); await sleep(500); await clickAt(r.left + 30, r.bottom + 25); }, // first row of the menu
+    pickRow: async (sel) => { const r = await rect(sel); await move(r.left + 31, r.bottom + 25); await sleep(500); await clickAt(r.left + 30, r.bottom + 25); }, // first row of the menu
     menu: () => p.ev(`!!document.querySelector('passvault-menu')`),
     // the save bar comes 0.8 s after the submit; wait a bit longer for it
     bar: () => p.ev(`new Promise((r) => { const t0 = Date.now(); const i = setInterval(() => { const b = !!document.querySelector('passvault-save'); if (b || Date.now() - t0 > 2500) { clearInterval(i); r(b); } }, 50); })`),
@@ -120,6 +136,9 @@ const base = { id: '', vaultId: '', tags: [], favorite: false, archived: false, 
 const f = (id, label, kind, value) => ({ id, label, kind, value, concealed: kind === 'password' });
 // random field ids, as the importers make them
 await rpc('items.save', { item: { ...base, type: 'login', title: 'Site', totp: 'GEZDGNBVGY3TQOJQ', uris: [{ href: site, match: 'host' }], sections: [{ id: 's', fields: [f('x1', 'Username', 'text', 'ada'), f('x2', 'Password', 'password', 'saved-pw')] }] } });
+const login = (title, user, pw, href, match) => rpc('items.save', { item: { ...base, type: 'login', title, uris: [{ href, match }], sections: [{ id: 's', fields: [f('username', 'Username', 'text', user), f('password', 'Password', 'password', pw)] }] } });
+const many = site.replace('localhost', '127.0.0.1');
+for (let n = 0; n < 10; n++) await login(`Many ${n}`, `many${n}`, 'pw', many, 'host');
 await rpc('items.save', { item: { ...base, type: 'creditCard', title: 'Visa', uris: [], sections: [{ id: 's', fields: [f('number', 'Number', 'text', '4111111111111111'), f('expiry', 'Expiry', 'text', '12/30'), f('cvv', 'CVV', 'password', '123'), f('holder', 'Cardholder', 'text', 'Ada L')] }] } });
 const logins = async () => {
   const out = [];
@@ -155,6 +174,87 @@ const checks = {
     await p.click('#u');
     await p.pickRow('#u');
     t.equal(await p.values(), ['4111111111111111', '12/30', '123']);
+    await p.close();
+  },
+  'moving the page or its frame under the cursor takes no card': async (t) => {
+    const p = await open(`${site}/jack`);
+    await p.ev(`u.focus()`);
+    await sleep(700);
+    await p.move(510, 310);
+    await sleep(60);
+    await p.clickAt(511, 311);
+    t.equal(await p.values(), ['']);
+    await p.close();
+    const q = await open(`${site}/jackframe`);
+    await q.ev(`i.contentDocument.getElementById('u').focus()`);
+    await sleep(900);
+    t.equal(await q.ev(`!!i.contentDocument.querySelector('passvault-menu')`), true);
+    await q.move(720, 410);
+    await sleep(60);
+    await q.clickAt(721, 411);
+    t.equal(await q.ev(`i.contentDocument.getElementById('u').value`), '');
+    await q.close();
+  },
+  'a card can be picked on pages with an opacity, filter or scale': async (t) => {
+    for (const fx of ['opacity', 'filter', 'scale']) {
+      const p = await open(`${site}/fx-${fx}`);
+      await p.click('#u');
+      await p.pickRow('#u');
+      t.equal(await p.values(), ['4111111111111111'], fx);
+      await p.close();
+    }
+  },
+  'a login in a modal dialog can be picked': async (t) => {
+    const p = await open(`${site}/dialog`);
+    await p.click('#u');
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['ada', 'saved-pw']);
+    await p.close();
+  },
+  'a field that is readonly until after its focus event is filled': async (t) => {
+    const p = await open(`${site}/readonly`);
+    await p.click('#u');
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['ada', 'saved-pw']);
+    await p.close();
+  },
+  'submit after autofill presses the right button': async (t) => {
+    await rpc('settings.set', { patch: { autofillSubmit: true } });
+    for (const path of ['eye', 'loose']) {
+      const p = await open(`${site}/${path}`);
+      await p.click('#u');
+      await p.pickRow('#u');
+      t.equal([await p.ev('window.sent'), await p.ev('p.type'), await p.ev('window.eye')], [['ada', 'saved-pw'], 'password', undefined], path);
+      await p.close();
+    }
+    await rpc('settings.set', { patch: { autofillSubmit: false } });
+  },
+  'a loading layer over the form does not stop the save prompt': async (t) => {
+    const p = await open(`${site}/overlay`);
+    await p.click('#u');
+    await p.type('zed');
+    await p.click('#p');
+    await p.type('zed-pw');
+    await p.click('#b');
+    t.equal([await p.ev('window.sent'), await p.bar()], [1, true]);
+    await p.close();
+  },
+  'the last of many logins can be picked on a low window': async (t) => {
+    const p = await open(`${many}/mid`);
+    await p.click('#u');
+    await p.key('ArrowUp');
+    await sleep(600);
+    await p.key('Enter');
+    await sleep(300);
+    t.equal((await p.values()).map((v) => v.replace(/\d/, '#')), ['many#', 'pw']);
+    await p.close();
+  },
+  'a path rule follows a single-page app': async (t) => {
+    await login('Team', 'teamuser', 'tpw', `${site}/team/`, 'startsWith');
+    const p = await open(`${site}/spa`);
+    await p.click('#u');
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['teamuser', 'tpw']);
     await p.close();
   },
   'typed credentials survive Enter and are submitted': async (t) => {
@@ -290,8 +390,9 @@ const checks = {
 };
 
 let failed = 0;
-for (const [name, run] of Object.entries(checks)) {
-  if (!name.includes(only)) continue;
+const part = /^(\d+)\/(\d+)$/.exec(only);
+for (const [i, [name, run]] of Object.entries(checks).entries()) {
+  if (part ? i % Number(part[2]) !== Number(part[1]) - 1 : !name.includes(only)) continue;
   const errs = [];
   const t = { equal: (got, want, note = '') => { if (JSON.stringify(got) !== JSON.stringify(want)) errs.push(`got ${JSON.stringify(got)}, want ${JSON.stringify(want)} ${note}`); } };
   await run(t).catch((e) => errs.push(String(e.message ?? e)));

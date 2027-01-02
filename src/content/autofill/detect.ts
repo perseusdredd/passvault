@@ -351,14 +351,21 @@ function buildForm(container: Element, inputs: HTMLInputElement[]): DetectedForm
   return { kind, container, username, email, password, newPassword, otp, submit };
 }
 
-/** Submit guess: explicit submit control, else first visible button after the last input. */
+/** A button that submits its form (the default type of <button>), or one that says "sign in" / "next". */
+export function isSignInButton(b: HTMLElement): boolean {
+  const { form, type, value } = b as HTMLButtonElement;
+  return (!!form && type === 'submit') || SIGN_IN_TEXT.test(norm(`${b.textContent ?? ''} ${value ?? ''} ${b.getAttribute('aria-label') ?? ''}`));
+}
+const SIGN_IN_TEXT = /\b(sign|log)[ -]?(in|on)\b|giri[sş]|oturum a[cç]|\b(continue|next|submit|devam|ileri)\b/;
+
+/** Submit guess: the form's submit control, else a button after the last input. Buttons of other forms do not count. */
 export function findSubmit(container: Element, inputs: HTMLInputElement[]): HTMLElement | null {
-  const q = container.querySelector<HTMLElement>('button[type="submit"], input[type="submit"]');
-  if (q) return q;
-  const buttons = [...container.querySelectorAll<HTMLElement>('button, [role="button"]')].filter(isVisible);
+  const buttons = [...container.querySelectorAll<HTMLElement>('button, input[type="submit"], [role="button"]')].filter((b) => {
+    const { form } = b as HTMLButtonElement;
+    return (!form || form === container) && isVisible(b);
+  });
   const last = inputs[inputs.length - 1];
-  const after = last
-    ? buttons.find((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
-    : undefined;
-  return after ?? buttons[0] ?? null;
+  const after = last ? buttons.filter((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
+  return buttons.find((b) => (b as HTMLButtonElement).form && (b as HTMLButtonElement).type === 'submit')
+    ?? after.find(isSignInButton) ?? after[0] ?? buttons[0] ?? null;
 }

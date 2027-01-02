@@ -1,3 +1,4 @@
+import { loginField } from '@core/models/login';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cryptoEngine } from '@core/crypto/engine';
 import { MemStorage } from '@core/vault/memStorage';
@@ -1235,6 +1236,18 @@ describe('what a page gets', () => {
   it('a sandboxed document has the address of the site but not its origin: refused', () => {
     expect(page('https://shop.example/mail', { origin: 'null' })).toBeNull();
     expect(page('https://shop.example/mail', { origin: 'https://shop.example' })).toMatchObject({ kind: 'content', origin: 'https://shop.example' });
+  });
+
+  it("the page's own address counts only on the origin the browser reports", () => {
+    const at = (href: unknown) => classifySender({ id: 'x', url: 'https://x.com/', tab: { id: 1 } as chrome.tabs.Tab }, 'chrome-extension://x/', href);
+    expect(at('https://x.com/team/login')).toMatchObject({ origin: 'https://x.com', url: 'https://x.com/team/login' });
+    for (const href of ['https://bank.com/', 'nonsense', undefined, 5]) expect(at(href)).toMatchObject({ origin: 'https://x.com', url: 'https://x.com/' });
+  });
+
+  it('a hidden field that is not a password is neither typed into the site nor overwritten', () => {
+    const f = (label: string) => loginField({ sections: [{ id: 's', fields: [{ ...pw('r', 'v'), label }] }] }, 'password')?.value;
+    for (const label of ['Backup code', 'PIN', 'Recovery key', 'Security answer']) expect(f(label)).toBeUndefined();
+    for (const label of ['Password', 'password', 'Parola', 'Şifre', 'Passwort', '']) expect(f(label)).toBe('v');
   });
 
   it('address modes with a path look at the page address', async () => {

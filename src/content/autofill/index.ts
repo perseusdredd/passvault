@@ -134,19 +134,19 @@ export class AutofillController {
   private async fillProfile(anchor: HTMLInputElement, id: string): Promise<void> {
     const { values } = await rpc('fill.profile', { id });
     hideInlineMenu(); // an open menu covers the fields below the anchor; fillForm skips covered fields
-    this.fill(() => {
+    await this.fill(async () => {
       for (const { input, role } of this.siblingRoles(anchor)) {
         const v = (values as Record<string, string | undefined>)[role];
         if (!v || !PROFILE_ROLES.has(role)) continue;
-        if (input instanceof HTMLSelectElement) fillSelect(input, role, v);
-        else fillField(input, v);
+        if (input instanceof HTMLSelectElement) await fillSelect(input, role, v);
+        else await fillField(input, v);
       }
     });
   }
 
-  private fill(fn: () => void): void {
+  private async fill(fn: () => Promise<void>): Promise<void> {
     this.filling = true;
-    try { fn(); } finally { this.filling = false; }
+    try { await fn(); } finally { this.filling = false; }
   }
 
   /** `form` undefined: a field only for passkeys. */
@@ -180,7 +180,7 @@ export class AutofillController {
     }
     hideInlineMenu(); // an open menu covers the fields below the anchor; fillForm skips covered fields
     const full = form.kind === 'login' && !!form.password && !!p.value && (!form.username || !!u.value || !!form.username.value);
-    this.fill(() => fillForm(form, { username: u.value ?? undefined, password: p.value ?? undefined, otp }, { submit: submit && full }));
+    await this.fill(() => fillForm(form, { username: u.value ?? undefined, password: p.value ?? undefined, otp }, { submit: submit && full }));
     // u/p/otp go out of scope here; nothing is cached.
   }
 
@@ -227,8 +227,10 @@ export class AutofillController {
    * keeps the password), then ask whether to prompt. Runs for SPA logins (no navigation) too.
    */
   async captureOnSubmit(form: DetectedForm): Promise<void> {
-    const fields = collectInputs(form.container).filter(isVisible).map((i) => ({ role: classifyField(i), value: i.value }));
-    const password = typedPassword(fields);
+    // not isVisible: many sites put a "loading" layer over the form before it is submitted
+    const filled = collectInputs(form.container).filter((i) => i.offsetWidth > 1 && i.offsetHeight > 1);
+    const known = [...form.newPassword, ...(form.password ? [form.password] : [])]; // in case the page has hidden the form already
+    const password = typedPassword((filled.length ? filled : known).map((i) => ({ role: classifyField(i), value: i.value })));
     const username = form.username?.value ?? '';
     if (!password && !username) return;
     try {

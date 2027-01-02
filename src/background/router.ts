@@ -52,6 +52,7 @@ function authzError(): RpcErrorResponse {
 export function classifySender(
   sender: chrome.runtime.MessageSender | undefined,
   extensionBaseUrl: string,
+  href?: unknown,
 ): SenderContext | null {
   if (!sender || typeof sender.url !== 'string' || !sender.url) return null;
   // Extension pages (popup/options). Content scripts report the PAGE url, so a
@@ -66,7 +67,8 @@ export function classifySender(
     if (!origin || origin === 'null') return null;
     // a sandboxed document keeps the site's address but not its origin: it must not get the site's logins
     if (typeof sender.origin === 'string' && sender.origin !== origin) return null;
-    const ctx: SenderContext = { kind: 'content', origin, url: sender.url };
+    const now = typeof href === 'string' && URL.canParse(href) && new URL(href).origin === origin ? href : sender.url;
+    const ctx: SenderContext = { kind: 'content', origin, url: now };
     if (sender.tab.id !== undefined) ctx.tabId = sender.tab.id;
     if (sender.frameId !== undefined) ctx.frameId = sender.frameId;
     return ctx;
@@ -122,7 +124,7 @@ export function registerRouter(handlers: RpcHandlers, ready: Promise<unknown> = 
     sendResponse: (r: unknown) => void,
   ): boolean => {
     if (!isEnvelope(message)) return false; // not ours
-    const ctx = classifySender(sender, chrome.runtime.getURL(''));
+    const ctx = classifySender(sender, chrome.runtime.getURL(''), message.href);
     void ready.then(
       () => dispatch(handlers, message, ctx),
       (): RpcErrorResponse => ({ __passvault_error: true, error: 'storage unavailable', locked: false }),

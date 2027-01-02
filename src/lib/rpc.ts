@@ -136,11 +136,13 @@ export interface RpcEnvelope<M extends RpcMethod = RpcMethod> {
   __passvault: true;
   method: M;
   payload: RpcReq<M>;
+  /** where a page is now: a single-page app changes its address without the browser telling the background */
+  href?: string;
 }
 
 /** Caller side — used by popup/options/content. Rejects when the background reports an error (locked vault, full disk...). */
 export async function rpc<M extends RpcMethod>(method: M, payload: RpcReq<M>): Promise<RpcRes<M>> {
-  const env: RpcEnvelope<M> = { __passvault: true, method, payload };
+  const env: RpcEnvelope<M> = { __passvault: true, method, payload, href: globalThis.location?.href };
   const r: unknown = await chrome.runtime.sendMessage(env);
   // the router answers a failed call with { __passvault_error, error } (src/background/router.ts)
   if (typeof r === 'object' && r !== null && '__passvault_error' in r) throw new Error(String((r as { error?: unknown }).error ?? 'error'));
@@ -149,11 +151,11 @@ export async function rpc<M extends RpcMethod>(method: M, payload: RpcReq<M>): P
 
 /**
  * Trusted sender context derived by the router from chrome.runtime.MessageSender.
- * Never built from payload data.
+ * Never built from payload data; only the path of `url` is the page's own word.
  */
 export type SenderContext =
   | { kind: 'extension' }
-  | { kind: 'content'; /** origin derived from sender.url */ origin: string; /** sender.url */ url?: string; tabId?: number; frameId?: number };
+  | { kind: 'content'; /** origin derived from sender.url */ origin: string; /** the page's address, on that origin */ url?: string; tabId?: number; frameId?: number };
 
 /** Where a passkey request comes from: embedded in another site? */
 export interface FrameContext { crossOrigin: boolean; topOrigin?: string }
