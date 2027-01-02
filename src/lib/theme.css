@@ -124,7 +124,9 @@ h1, h2, h3, .screen-title, .detail-title { font-family: var(--font-display); let
 /* ---- motion: entrances, never blocking input ---- */
 @keyframes pv-pop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes pv-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.screen, .pv-section { animation: pv-rise .22s var(--ease) both; }
+@keyframes pv-fade { from { opacity: 0; } }
+.screen { animation: pv-fade .22s var(--ease); } /* no movement: a full-height screen moved down flashes a page scroll bar */
+.pv-section { animation: pv-rise .22s var(--ease) both; }
 .items li { animation: pv-rise .22s var(--ease) both; }
 .items li:nth-child(2) { animation-delay: 20ms; } .items li:nth-child(3) { animation-delay: 40ms; }
 .items li:nth-child(4) { animation-delay: 60ms; } .items li:nth-child(n+5) { animation-delay: 80ms; }

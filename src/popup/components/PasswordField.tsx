@@ -84,7 +84,7 @@ export function PasswordField({
         </div>
         {strength ? (
           <div className="strength" data-score={strength.score}>
-            <div className="strength-bar" aria-hidden="true"><span style={{ width: `${(strength.score + 1) * 20}%` }} /></div>
+            <div className="strength-bar" aria-hidden="true"><span style={{ width: value ? `${(strength.score + 1) * 20}%` : 0 }} /></div>
             <span className="strength-label">{tr(`strength.${strengthKey(strength.label)}` as StringKey)}</span>
           </div>
         ) : null}
