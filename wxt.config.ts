@@ -28,6 +28,7 @@ export default defineConfig({
     // clipboardWrite to clear the clipboard itself (see src/background/clipboard.ts).
     permissions: [
       'storage',
+      'unlimitedStorage', // files in items: the vault can outgrow the 10 MB default
       'idle',
       'alarms',
       browser === 'firefox' ? 'clipboardWrite' : 'offscreen',

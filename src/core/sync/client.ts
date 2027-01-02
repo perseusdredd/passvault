@@ -6,6 +6,11 @@ import type { AccountBlob, VaultStore } from '@core/vault/types';
 
 export type FetchFn = typeof fetch;
 
+/** The server's body limit (server/index.ts MAX_BODY). */
+export const MAX_PUSH_CHARS = 16 * 1024 * 1024;
+/** Body of a vault upload; the blob is base64 and ASCII, so its length is its size in bytes. */
+export const pushBody = (blob: AccountBlob): string => JSON.stringify({ blob: JSON.stringify(blob) });
+
 export interface SyncConfig {
   serverUrl: string;
   accountId: string;
@@ -79,10 +84,12 @@ export class SyncClient {
   }
 
   async push(blob: AccountBlob, version: number): Promise<PushResult> {
+    const body = pushBody(blob);
+    if (body.length > MAX_PUSH_CHARS) throw new SyncError('vault too large to sync', 413);
     const res = await this.fetchFn(this.url('blob'), {
       method: 'PUT',
       headers: { ...this.auth(), 'Content-Type': 'application/json', 'If-Match': String(version) },
-      body: JSON.stringify({ blob: JSON.stringify(blob) }),
+      body,
     });
     if (res.status === 409) {
       const j = (await res.json()) as { version: number };

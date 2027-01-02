@@ -359,12 +359,12 @@ export function passwordStrength(pw: string): PwStrength {
 }
 
 export type ChangePwResult = { ok: boolean; error?: string };
-export type ChangePwOutcome = 'success' | 'pwWrong' | 'pwWait' | 'pwLocked' | 'pwFail';
+export type ChangePwOutcome = 'success' | 'pwRekey' | 'pwSync' | 'pwWrong' | 'pwWait' | 'pwLocked' | 'pwFail';
 
 /** Map the rpc result (or a thrown error message) to an outcome. */
 export function classifyChangePw(r: ChangePwResult | { thrown: string }): ChangePwOutcome {
   if ('thrown' in r) return classifyChangePwError(r.thrown);
-  if (r.ok) return 'success';
+  if (r.ok) return r.error === 'account-rekey-failed' ? 'pwRekey' : 'success';
   return classifyChangePwError(r.error);
 }
 
@@ -372,6 +372,7 @@ function classifyChangePwError(error: string | undefined): ChangePwOutcome {
   const m = (error ?? '').toLowerCase();
   if (m.includes('wrong-password') || m.includes('wrong password')) return 'pwWrong';
   if (m.startsWith('throttled')) return 'pwWait';
+  if (m === 'sync-first') return 'pwSync';
   if (m.includes('unlock') || m.includes('locked')) return 'pwLocked';
   return 'pwFail';
 }

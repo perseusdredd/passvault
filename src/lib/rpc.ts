@@ -88,7 +88,7 @@ export interface RpcMap {
   // --- account-to-account sharing (RSA-OAEP hybrid; server holds only ciphertext + public keys) ---
   'account.ensureKeypair': { req: {};                          res: { ok: boolean; publicKey?: string; error?: string } };
   'share.toAccount':    { req: { itemId: string; toAccountId: string }; res: { ok: boolean; error?: string } };
-  'shares.inbox':       { req: {};                               res: { shares: Array<{ id: string; from: string; title: string }> } };
+  'shares.inbox':       { req: {};                               res: { shares: Array<{ id: string; from: string; title: string }>; /** ids that cannot be opened with this account's key */ unreadable: string[] } };
   'shares.accept':      { req: { id: string };                   res: { ok: boolean; error?: string } };
   'shares.dismiss':     { req: { id: string };                   res: { ok: boolean } };
   // --- biometric / platform quick-unlock (WebAuthn PRF; master password sealed by a device-bound, biometric-gated key) ---

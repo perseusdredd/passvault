@@ -690,11 +690,15 @@ export function safeFileName(name: string): string {
   return s === '' || s === '.' || s === '..' ? 'attachment' : s.slice(0, 200);
 }
 
-export type AttachErrorKind = 'locked' | 'tooLarge' | 'other';
+export type AttachErrorKind = 'locked' | 'tooLarge' | 'syncFull' | 'other';
+export const ATTACH_ERROR_KEY = {
+  tooLarge: 'attach.tooLarge', syncFull: 'attach.syncFull', locked: 'attach.failed', other: 'attach.failed',
+} as const satisfies Record<AttachErrorKind, StringKey>;
 
 export function attachErrorKind(msg: string | undefined | null): AttachErrorKind {
   const m = (msg ?? '').toLowerCase();
   if (m.includes('too-large') || m.includes('too large') || m.includes('toolarge')) return 'tooLarge';
+  if (m === 'sync-full') return 'syncFull';
   if (isLockedError(msg ?? '')) return 'locked';
   return 'other';
 }

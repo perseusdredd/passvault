@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { cryptoEngine } from '@core/crypto/engine';
 import { MemStorage } from '@core/vault/memStorage';
 import { PassVaultStore } from '@core/vault/store';
@@ -134,5 +134,107 @@ describe('email account: sign up on one device, sign in on another', () => {
     const { secretKey } = await d.call('vault.create', { masterPassword: 'x' });
     await d.call('items.save', { item: login('local') });
     expect((await d.call('account.login', { serverUrl: url, email: 'me@example.com', masterPassword: 'x', secretKey })).error).toBe('local-vault-not-empty');
+  });
+});
+
+describe('master password change on a synced device', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+  /** Answer requests whose "METHOD path" matches; everything else goes to the server. */
+  const intercept = (rules: Array<[RegExp, (go: () => Promise<Response>) => Promise<Response>]>) => {
+    globalThis.fetch = (input, init) => {
+      const go = () => realFetch(input, init);
+      const key = `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`;
+      return rules.find(([re]) => re.test(key))?.[1](go) ?? go();
+    };
+  };
+  const offline = async (): Promise<Response> => { throw new TypeError('offline'); };
+  const change = { oldPassword: 'old', newPassword: 'new' };
+
+  /** A signed-up device, plus what the server accepts as login right now. */
+  async function signedUp(email: string) {
+    const a = await device();
+    const { secretKey } = await a.call('vault.create', { masterPassword: 'old' });
+    await a.call('items.save', { item: login('github') });
+    await a.call('account.requestCode', { serverUrl: url, email });
+    expect((await a.call('account.signup', { serverUrl: url, email, code: mails.at(-1)!.code, masterPassword: 'old' })).ok).toBe(true);
+    const opensWith = async (masterPassword: string) =>
+      (await (await device()).call('account.login', { serverUrl: url, email, masterPassword, secretKey })).ok as boolean;
+    const unlocksWith = async (masterPassword: string) => {
+      await a.call('vault.lock', {});
+      return (await a.call('vault.unlock', { masterPassword })).ok as boolean;
+    };
+    return { ...a, secretKey, opensWith, unlocksWith };
+  }
+
+  it('changes nothing anywhere while the server cannot be reached', async () => {
+    const a = await signedUp('offline@example.com');
+    intercept([[/./, offline]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: false, error: 'sync-first' });
+    intercept([[/rekey$/, offline]]); // sync works, the change itself does not get through
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: false, error: 'sync-first' });
+    globalThis.fetch = realFetch;
+    expect(await a.unlocksWith('old')).toBe(true);
+    expect(await a.opensWith('old')).toBe(true);
+  });
+
+  it('follows the server when the change went through but the answer was lost', async () => {
+    const a = await signedUp('lost-answer@example.com');
+    intercept([[/rekey$/, async (go) => { await go(); return offline(); }]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: true });
+    expect(await a.unlocksWith('new')).toBe(true);
+    expect((await a.call('sync.now', {})).ok).toBe(true);
+    expect(await a.opensWith('new')).toBe(true);
+  });
+
+  it('merges what another device saved in between, then changes', async () => {
+    const a = await signedUp('race@example.com');
+    const b = await device();
+
+    expect((await b.call('account.login', { serverUrl: url, email: 'race@example.com', masterPassword: 'old', secretKey: a.secretKey })).ok).toBe(true);
+    await b.call('items.save', { item: login('from-b') });
+    let once = true;
+    intercept([[/rekey$/, async (go) => {
+      if (once) { once = false; expect((await b.call('sync.now', {})).ok).toBe(true); await a.call('vault.state', {}); }
+      return go();
+    }]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: true });
+    expect((await a.call('items.list', {})).items.map((i: { title: string }) => i.title).sort()).toEqual(['from-b', 'github']);
+    // b finds the vault under a new key and is asked to sign in again
+    expect((await b.call('sync.now', {})).error).toMatch(/\(401\)$/);
+  });
+
+  it('server without the one-step endpoint: two steps, undone when the second fails', async () => {
+    const a = await signedUp('old-server@example.com');
+    const notFound = async () => new Response('{}', { status: 404 });
+    intercept([[/accounts.*rekey$/, notFound], [/auth\/rekey$/, offline]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: false, error: 'sync-first' });
+    globalThis.fetch = realFetch;
+    expect(await a.unlocksWith('old')).toBe(true);
+    expect((await a.call('sync.now', {})).ok).toBe(true);
+    expect(await a.opensWith('old')).toBe(true);
+
+    intercept([[/accounts.*rekey$/, notFound]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: true });
+    globalThis.fetch = realFetch;
+    expect(await a.opensWith('new')).toBe(true);
+  });
+
+  it('signed out of sync: only this device changes, and it says so', async () => {
+    const a = await signedUp('signed-out@example.com');
+    await a.call('account.signOutSync', {});
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: true, error: 'account-rekey-failed' });
+    expect(await a.unlocksWith('new')).toBe(true);
+    expect(await a.opensWith('old')).toBe(true);
+  });
+
+  it('a wrong password on a new device leaves that device empty, so the next try works', async () => {
+    const a = await signedUp('half@example.com');
+
+    const b = await device();
+    const signIn = (masterPassword: string) => b.call('account.login', { serverUrl: url, email: 'half@example.com', masterPassword, secretKey: a.secretKey });
+    expect((await signIn('nope')).error).toBe('wrong-credentials');
+    expect((await b.call('vault.state', {})).state).toBe('uninitialized');
+    expect((await signIn('old')).ok).toBe(true);
   });
 });

@@ -67,8 +67,8 @@ export interface VaultStore {
   remoteAuthKey(password: string, kdf: KdfParams): Promise<B64 | null>;
   /** password changed on another device: re-wrap this unlocked vault under `remote`'s key so it merges; false = wrong password */
   followRemoteKey(newPassword: string, remote: AccountBlob): Promise<boolean>;
-  /** new-device sign-in: replace an empty/absent local vault with the account's blob; stays locked */
-  adopt(remote: AccountBlob, secretKey: B64): Promise<void>;
+  /** new-device sign-in: replace an empty/absent local vault with the account's blob; stays locked; false = wrong password */
+  adopt(remote: AccountBlob, secretKey: B64, password: string): Promise<boolean>;
   state(): { state: LockState; itemCount: number };
 
   listItems(filter?: ItemFilter): Promise<ItemMeta[]>;
@@ -88,8 +88,13 @@ export interface VaultStore {
   clearHistory(id: string): Promise<number>;
   revealSecret(id: string, fieldId: string): Promise<string | null>;
 
-  /** re-key the account under a new master password; false when oldPassword is wrong. Throws if locked. */
-  changeMasterPassword(oldPassword: string, newPassword: string): Promise<boolean>;
+  /** re-key the account under a new master password; false when oldPassword is wrong. Throws if locked.
+   *  `publish` runs before anything changes here; when it throws, the old password stays. */
+  changeMasterPassword(
+    oldPassword: string,
+    newPassword: string,
+    publish?: (next: AccountBlob, authKey: B64) => Promise<void>,
+  ): Promise<boolean>;
 
   /** encrypted attachments (stored inside the sealed item) */
   addAttachment(itemId: string, a: { name: string; mime: string; dataB64: string }): Promise<string>;

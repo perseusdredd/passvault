@@ -439,17 +439,8 @@ export class PassVaultStore implements VaultStore {
       if (!blob || !sk) return false;
       if (g !== this.gen) return false;
       this.blob = blob;
-      let accountKey: RawKey;
-      try {
-        accountKey = await cryptoEngine.deriveAccountKey(masterPassword, sk, blob.kdf);
-        const check = await cryptoEngine.open(accountKey, blob.unlockCheck, unlockAad(blob.kdf));
-        const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
-        cryptoEngine.zero(check);
-        if (!ok) return false;
-      } catch {
-        return false;
-      }
-      if (g !== this.gen) return false;
+      const accountKey = await this.openWith(masterPassword, sk, blob);
+      if (!accountKey || g !== this.gen) return false;
       const warnings: string[] = [];
       const vaultKeys = new Map<string, RawKey>();
       for (const v of blob.vaults) {
@@ -538,26 +529,47 @@ export class PassVaultStore implements VaultStore {
   /**
    * Sign-in on a new device: take the account's blob from the server plus the user's Secret Key.
    * Refuses when this device already holds items (never silently replaces a vault). Stays locked.
+   * Returns false, changing nothing, when `password` does not open `remote`.
    */
-  adopt(remote: AccountBlob, secretKey: B64): Promise<void> {
+  adopt(remote: AccountBlob, secretKey: B64, password: string): Promise<boolean> {
     return this.exclusive(async () => {
       await this.ensureLoaded();
       if (this.blob && this.blob.items.length > 0) throw new Error('local vault not empty');
       if (remote.v !== 1 || !remote.kdf || !remote.unlockCheck) throw new Error('unsupported blob version');
+      if (!(await this.openWith(password, secretKey, remote))) return false;
       this.gen++;
       this.clearMemory();
       await this.storage.saveSecretKey(secretKey);
       await this.storage.saveBlob(remote as StoreBlob);
       this.blob = remote as StoreBlob;
+      return true;
     });
+  }
+
+  /** The account key for `password`, or null when it does not open `blob`. */
+  private async openWith(password: string, sk: B64, blob: AccountBlob): Promise<RawKey | null> {
+    try {
+      const key = await cryptoEngine.deriveAccountKey(password, sk, blob.kdf);
+      const check = await cryptoEngine.open(key, blob.unlockCheck, unlockAad(blob.kdf));
+      const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
+      cryptoEngine.zero(check);
+      return ok ? key : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
    * Change the master password. Same secret key, fresh KDF params, new account key.
    * Re-wraps every vault key and tombstone proof, re-seals unlockCheck, persists, then swaps
    * the in-memory account key. Returns false when oldPassword is wrong.
+   * `publish` gets the re-keyed vault and its server login before anything changes here; when it throws, nothing does.
    */
-  changeMasterPassword(oldPassword: string, newPassword: string): Promise<boolean> {
+  changeMasterPassword(
+    oldPassword: string,
+    newPassword: string,
+    publish?: (next: AccountBlob, authKey: B64) => Promise<void>,
+  ): Promise<boolean> {
     return this.exclusive(async () => {
       this.requireUnlocked();
       const g = this.gen;
@@ -567,23 +579,16 @@ export class PassVaultStore implements VaultStore {
       if (!sk) throw new Error('vault is locked');
       this.assertGen(g);
 
-      // verify the old password against the stored unlockCheck
-      let oldKey: RawKey;
-      try {
-        oldKey = await cryptoEngine.deriveAccountKey(oldPassword, sk, blob.kdf);
-        const check = await cryptoEngine.open(oldKey, blob.unlockCheck, unlockAad(blob.kdf));
-        const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
-        cryptoEngine.zero(check);
-        if (!ok) return false;
-      } catch {
-        return false;
-      }
+      const oldKey = await this.openWith(oldPassword, sk, blob);
+      if (!oldKey) return false;
       this.assertGen(g);
 
       const kdf = this.newKdf();
       const newKey = await cryptoEngine.deriveAccountKey(newPassword, sk, kdf);
       const unlockCheck = await cryptoEngine.seal(newKey, UNLOCK_PLAINTEXT, unlockAad(kdf));
       const next = await this.rewrap(blob, oldKey, newKey, kdf, unlockCheck, g);
+      // once the server has the new key this device must follow, also when the vault got locked meanwhile
+      if (publish) await publish(next, await cryptoEngine.deriveAuthKey(newPassword, sk, kdf));
       await this.storage.saveBlob(next);
       this.blob = next;
       if (g === this.gen) this.accountKey = newKey;
@@ -605,16 +610,8 @@ export class PassVaultStore implements VaultStore {
       if (remote.v !== 1 || !remote.kdf || !remote.unlockCheck) throw new Error('unsupported blob version');
       const sk = await this.storage.loadSecretKey();
       if (!sk) throw new Error('vault is locked');
-      let newKey: RawKey;
-      try {
-        newKey = await cryptoEngine.deriveAccountKey(newPassword, sk, remote.kdf);
-        const check = await cryptoEngine.open(newKey, remote.unlockCheck, unlockAad(remote.kdf));
-        const ok = check.length === UNLOCK_PLAINTEXT.length && check.every((b, i) => b === UNLOCK_PLAINTEXT[i]);
-        cryptoEngine.zero(check);
-        if (!ok) return false;
-      } catch {
-        return false;
-      }
+      const newKey = await this.openWith(newPassword, sk, remote);
+      if (!newKey) return false;
       this.assertGen(g);
       const next = await this.rewrap(blob, oldKey, newKey, remote.kdf, remote.unlockCheck, g);
       await this.storage.saveBlob(next);

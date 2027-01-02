@@ -43,5 +43,4 @@ export const iosStrings = {
   'ios.reused': { tr: 'Zayıf ya da tekrar eden parolaları bul', en: 'Find weak or reused passwords' },
   'ios.addSite': { tr: 'Web sitesi ekle', en: 'Add website' },
   'ios.shareFile': { tr: 'Dosyayı paylaş', en: 'Share file' },
-  'ios.rekeyFailed': { tr: 'Ana parola bu cihazda değişti ama sunucudaki giriş güncellenemedi. Bağlantını kontrol edip Hesap ve eşitleme ekranından yeniden giriş yap.', en: 'The master password changed on this device, but the server login could not be updated. Check your connection, then sign in again under Account and sync.' },
 } as const satisfies Dict;

@@ -16,6 +16,7 @@ export interface InboxProps {
 export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
   const { tr } = useI18n();
   const [rows, setRows] = useState<InboxRow[] | null>(null);
+  const [unreadable, setUnreadable] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -31,6 +32,7 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
     const list = normalizeInbox(r.data.shares);
     setError(null);
     setRows(list);
+    setUnreadable(r.data.unreadable);
     onCount(list.length);
   }, [onCount, onLocked]);
 
@@ -51,6 +53,16 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
     }
     setError(null);
     if (kind === 'accept') { setNotice(tr('inbox.accepted')); onAccepted(); }
+    await load();
+  };
+
+  const dropUnreadable = async () => {
+    setBusyId('unreadable');
+    for (const id of unreadable) {
+      const r = await call('shares.dismiss', { id });
+      if (!r.ok || !r.data.ok) { setError(tr('inbox.actionFailed')); break; }
+    }
+    setBusyId(null);
     await load();
   };
 
@@ -82,6 +94,12 @@ export function Inbox({ onBack, onCount, onAccepted, onLocked }: InboxProps) {
               </li>
             ))}
           </ul>
+        ) : null}
+        {unreadable.length > 0 ? (
+          <p className="banner" role="status">
+            {tr('inbox.unreadable', { n: unreadable.length })}{' '}
+            <Button size="sm" variant="ghost" disabled={busyId !== null} onClick={() => { void dropUnreadable(); }}>{tr('common.delete')}</Button>
+          </p>
         ) : null}
       </main>
     </div>

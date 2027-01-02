@@ -7,7 +7,7 @@
 import { cryptoEngine } from '@core/crypto/engine';
 import type { KdfParams } from '@core/crypto/types';
 import { SyncClient } from '@core/sync/client';
-import type { VaultStore } from '@core/vault/types';
+import type { AccountBlob, VaultStore } from '@core/vault/types';
 import { normalizeServerUrl, type SyncService } from './sync';
 
 export const ACCOUNT_KEY = 'pv:account';
@@ -120,7 +120,7 @@ export function createAccount(deps: Deps) {
         client.configure({ serverUrl: url, accountId, token });
         const remote = await client.pull();
         if (!remote) return { ok: false, error: 'empty-account' };
-        await deps.store.adopt(remote.blob, sk);
+        if (!(await deps.store.adopt(remote.blob, sk, masterPassword))) return { ok: false, error: 'wrong-credentials' };
         const u = await deps.unlock(masterPassword);
         if (!u.ok) return { ok: false, error: 'wrong-credentials' };
         await deps.sync.link(url, accountId, token);
@@ -152,7 +152,10 @@ export function createAccount(deps: Deps) {
         const client = new SyncClient(deps.fetchFn);
         client.configure({ serverUrl: a.serverUrl, accountId, token });
         const remote = await client.pull();
+        const salt = (await deps.store.exportBlob())?.kdf.salt;
         if (remote && !(await deps.store.followRemoteKey(masterPassword, remote.blob))) return { ok: false, error: 'wrong-credentials' };
+        // quick unlock holds the password this device used until now
+        if (remote && remote.blob.kdf.salt !== salt) await chrome.storage.local.remove('pv:quick');
         const linked = await deps.sync.link(a.serverUrl, accountId, token);
         if (!linked.ok) return { ok: false, error: 'rekey-failed' };
         await deps.sync.now();
@@ -187,28 +190,42 @@ export function createAccount(deps: Deps) {
 
     linked: async () => (await load()) !== null,
 
+    /** Linked to an email account and signed in to sync on this device. */
+    signedIn: async () => (await load()) !== null && (await deps.token()) !== null,
+
     /**
-     * After a master-password change: the re-keyed vault has a new KDF salt, which a normal merge
-     * refuses, so overwrite the server copy (caller synced just before the change), then move the
-     * server login to the new auth key. Other devices must sign in again.
+     * Put the re-keyed vault and the login that goes with it on the server, over `version` (what the caller
+     * just merged). Throws when the server kept the old pair, so the caller keeps the old password.
+     * False: it has the new vault but still the old login. Other devices must sign in again.
      */
-    async rekey(newPassword: string): Promise<AccountResult> {
+    async rekey(blob: AccountBlob, authKey: string, version: number): Promise<boolean> {
       const a = await load();
-      if (!a) return { ok: true };
-      const auth = await deps.store.authKey(newPassword);
       const token = await deps.token();
-      if (!auth || !token) return { ok: false, error: 'rekey-failed' };
-      return net(async () => {
-        const client = new SyncClient(deps.fetchFn);
-        client.configure({ serverUrl: a.serverUrl, accountId: a.accountId, token });
-        const blob = await deps.store.exportBlob();
-        if (!blob) return { ok: false, error: 'rekey-failed' };
-        let res = await client.push(blob, (await client.pull())?.version ?? 0);
-        if ('conflict' in res) res = await client.push(blob, res.version);
-        if ('conflict' in res) return { ok: false, error: 'rekey-failed' };
-        const r = await post(a.serverUrl, '/v1/auth/rekey', { email: a.email, accountId: a.accountId, kdf: auth.kdf, authKey: auth.authKey }, token);
-        return r.ok ? { ok: true } : { ok: false, error: httpError(r) };
-      });
+      if (!a || !token) throw new Error('not-linked');
+      const client = new SyncClient(deps.fetchFn);
+      client.configure({ serverUrl: a.serverUrl, accountId: a.accountId, token });
+      const body = { kdf: blob.kdf, authKey, blob: JSON.stringify(blob), version };
+      let r: Response;
+      try {
+        r = await post(a.serverUrl, `/v1/accounts/${encodeURIComponent(a.accountId)}/rekey`, body, token);
+      } catch (e) {
+        // the answer got lost: the server copy tells whether the change was made
+        if ((await client.pull())?.blob.kdf.salt === blob.kdf.salt) return true;
+        throw e;
+      }
+      if (r.ok) return true;
+      if (r.status !== 404) throw new Error(`rekey refused (${r.status})`);
+
+      // shortcut: a server without the one-step endpoint gets two steps; drop this once no such server is in use
+      const before = await client.pull();
+      if (before && before.version !== version) throw new Error('rekey refused (409)');
+      const pushed = await client.push(blob, version);
+      if ('conflict' in pushed) throw new Error('rekey refused (409)');
+      const login = await post(a.serverUrl, '/v1/auth/rekey', { email: a.email, accountId: a.accountId, kdf: blob.kdf, authKey }, token).catch(() => null);
+      if (login?.ok) return true;
+      const back = before ? await client.push(before.blob, pushed.version).catch(() => null) : null;
+      if (!back || 'conflict' in back) return false;
+      throw new Error('rekey refused (login)');
     },
   };
 }

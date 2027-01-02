@@ -339,7 +339,7 @@ export function createApi() {
     'ui.attachAdd': async ({ itemId, name, mime, dataB64 }: { itemId: string; name: string; mime: string; dataB64: string }) => {
       if (!dataB64) throw new Error(tr('attach.empty'));
       const r = await send('attach.add', { itemId, name: L.safeFileName(name), mime: L.normalizeMime(mime), dataB64 });
-      if (!r.ok) throw new Error(tr(L.attachErrorKind(r.error) === 'tooLarge' ? 'attach.tooLarge' : 'attach.failed'));
+      if (!r.ok) throw new Error(tr(L.ATTACH_ERROR_KEY[L.attachErrorKind(r.error)]));
       return {};
     },
     'ui.attachGet': async ({ itemId, attachmentId }: { itemId: string; attachmentId: string }) => {
@@ -437,8 +437,8 @@ export function createApi() {
       if (hasErrors(errs)) throw new Error(tr(Object.values(errs)[0]!));
       const r = await send('vault.changePassword', { oldPassword: a.oldPassword, newPassword: a.newPassword });
       const out = classifyChangePw(r);
-      if (out !== 'success') throw new Error(/^throttled:/.test(r.error ?? '') ? unlockError(r.error) : tr(out));
-      return { text: r.error === 'account-rekey-failed' ? tr('ios.rekeyFailed') : tr('pwDone') };
+      if (!r.ok) throw new Error(/^throttled:/.test(r.error ?? '') ? unlockError(r.error) : tr(out as Exclude<typeof out, 'success'>));
+      return { text: tr(out === 'success' ? 'pwDone' : out) };
     },
 
     'ui.kit': async () => {

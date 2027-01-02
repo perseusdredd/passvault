@@ -593,6 +593,7 @@ describe('account-to-account sharing handlers', () => {
     srv.inbox.get('B')?.push({ id: 'junk', from: 'Z', envelope: 'not-an-envelope' });
     const inbox = await b.call('shares.inbox', {});
     expect(inbox.shares.length).toBe(1);
+    expect(inbox.unreadable).toEqual(['junk']);
     const id = inbox.shares[0].id;
     expect(await b.call('shares.dismiss', { id })).toEqual({ ok: true });
     expect(srv.inbox.get('B')?.some((r) => r.id === id)).toBe(false);
@@ -699,7 +700,7 @@ describe('wave-10 hardening (M1, H-A3, M4, M5, L3, L4)', () => {
     await a.call('share.toAccount', { itemId: saved.id, toAccountId: 'X' });
     const misaddressed = srv.inbox.get('X') ?? [];
     srv.inbox.set('B', misaddressed.map((r) => ({ ...r, id: 'mis' })));
-    expect((await b.call('shares.inbox', {})).shares).toEqual([]);
+    expect(await b.call('shares.inbox', {})).toEqual({ shares: [], unreadable: ['mis'] });
     expect((await b.call('shares.accept', { id: 'mis' })).error).toBe('not-found');
 
     srv.inbox.set('B', []);

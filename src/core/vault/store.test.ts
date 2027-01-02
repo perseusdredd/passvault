@@ -484,7 +484,9 @@ describe('followRemoteKey', () => {
     const { secretKey } = await a.create('old-pw');
     await a.saveItem({ ...login(), title: 'Shared' });
     const b = mk();
-    await b.adopt(await exportOrFail(a), secretKey);
+    expect(await b.adopt(await exportOrFail(a), secretKey, 'wrong')).toBe(false);
+    expect(b.state().state).toBe('uninitialized');
+    expect(await b.adopt(await exportOrFail(a), secretKey, 'old-pw')).toBe(true);
     expect(await b.unlock('old-pw')).toBe(true);
     const { id: localId } = await b.saveItem({ ...login(), title: 'Local only' });
 

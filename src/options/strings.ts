@@ -160,6 +160,8 @@ export const DICT = {
   pwWrong: { tr: "Mevcut parola yanlış.", en: "Current password is wrong." },
   pwLocked: { tr: "Kasa kilitli. Önce kilidi açın.", en: "Vault is locked. Unlock it first." },
   pwWait: { tr: "Çok fazla yanlış deneme. Biraz bekleyip tekrar dene.", en: "Too many wrong attempts. Wait a little and try again." },
+  pwSync: { tr: "Sunucuyla eşitlenemediği için parola değiştirilmedi; eski parolan geçerli. Bağlantını kontrol edip tekrar dene. Sunucu kapandıysa önce eşitlemeden çık.", en: "The password was not changed because the vault could not be synced; your old password still works. Check your connection and try again. If the server is gone, sign out of sync first." },
+  pwRekey: { tr: "Ana parola bu cihazda değişti, hesabında hâlâ eski parola geçerli. Hesaba giriş yaptıktan sonra parolayı bir kez daha değiştir.", en: "The master password changed on this device, but your account still uses the old one. Sign in to your account, then change the password once more." },
   pwFail: { tr: "Parola değiştirilemedi.", en: "Could not change password." },
   pwDone: { tr: "Ana parola değiştirildi.", en: "Master password changed." },
   pwStrength: { tr: "Güç", en: "Strength" },

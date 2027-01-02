@@ -22,6 +22,7 @@ import { clearClipboardViaOffscreen } from './clipboard';
 import type { Kv } from './kv';
 import { encryptShare, buildShareablePayload } from '@core/share';
 import { SYNC_CREDS_KEY } from './sync';
+import { MAX_PUSH_CHARS, pushBody } from '@core/sync/client';
 import { createAccount } from './account';
 import { cryptoEngine } from '@core/crypto/engine';
 import { runAudit, runAuditWithBreaches, checkPwned, findDuplicates, mergeItems } from '@core/watchtower';
@@ -346,9 +347,23 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         const blocked = await throttle.check();
         if (blocked) return { ok: false, error: blocked };
         try {
-          // merge other devices' changes in first: after the re-key the server copy is overwritten
-          if (await account.linked()) await sync.now();
-          const ok = await store.changeMasterPassword(oldPassword, newPassword);
+          // The server login is derived from the password, and the server copy is replaced: merge other devices'
+          // changes in first, then change both places together. One more try when a device synced in between.
+          const signedIn = await account.signedIn();
+          let loginMoved = signedIn;
+          const change = async (): Promise<boolean | 'sync-first'> => {
+            if (!signedIn) return store.changeMasterPassword(oldPassword, newPassword);
+            if (!(await sync.now()).ok) return 'sync-first';
+            let refused = false;
+            return store.changeMasterPassword(oldPassword, newPassword, async (next, authKey) => {
+              refused = true;
+              loginMoved = await account.rekey(next, authKey, sync.version());
+              refused = false;
+            }).catch((e) => { if (refused) return 'sync-first'; throw e; });
+          };
+          let ok = await change();
+          if (ok === 'sync-first') ok = await change();
+          if (ok === 'sync-first') return { ok: false, error: 'sync-first' };
           if (!ok) {
             await throttle.recordFailure();
             return { ok: false, error: 'wrong-password' };
@@ -357,9 +372,8 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
           // Biometric quick-unlock seals the OLD master password; invalidate it after a change
           // so a stale sealed password can never unlock the vault.
           try { await chrome.storage.local.remove('pv:quick'); } catch { /* best effort */ }
-          // the server login is derived from the password: follow the change or new devices cannot sign in
-          const rk = await account.rekey(newPassword);
-          if (!rk.ok) return { ok: true, error: 'account-rekey-failed' };
+          // signed out of sync here: the account keeps the old password until this device signs in again
+          if (!loginMoved && (await account.linked())) return { ok: true, error: 'account-rekey-failed' };
           return { ok: true };
         } catch (e) {
           if (e instanceof Error && e.message === 'vault is locked') return { ok: false, error: 'locked' };
@@ -381,6 +395,10 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         const existing = await store.listAttachments(itemId);
         const total = existing.reduce((n, a) => n + a.size, 0) + size;
         if (total > MAX_ITEM_ATTACHMENT_BYTES) return { ok: false, error: 'too-large' };
+        // a vault over the server's limit would stop syncing altogether (the file is sealed: base64 again)
+        if ((await syncCreds()) && pushBody((await store.exportBlob())!).length + (dataB64.length * 4) / 3 > MAX_PUSH_CHARS) {
+          return { ok: false, error: 'sync-full' };
+        }
         const attachmentId = await store.addAttachment(itemId, { name, mime, dataB64 });
         sync.schedule();
         return { ok: true, attachmentId };
@@ -552,25 +570,26 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       try {
         if (store.state().state !== 'unlocked') {
           clearPending();
-          return { shares: [] };
+          return { shares: [], unreadable: [] };
         }
         const c = await syncCreds();
-        if (!c) return { shares: [] };
+        if (!c) return { shares: [], unreadable: [] };
         let records: Array<{ id?: unknown; from?: unknown; envelope?: unknown }>;
         try {
           const r = await doFetch(`${c.base}/v1/accounts/${encodeURIComponent(c.accountId)}/inbox`, {
             headers: auth(c),
           });
-          if (!r.ok) return { shares: [] };
+          if (!r.ok) return { shares: [], unreadable: [] };
           const body = (await r.json()) as { shares?: unknown };
           records = Array.isArray(body.shares) ? body.shares : [];
         } catch {
-          return { shares: [] };
+          return { shares: [], unreadable: [] };
         }
         // M1: fetch the private key per operation, drop the reference when done.
         let priv: string | null = await store.getAccountPrivateKeyPkcs8B64();
-        if (!priv) return { shares: [] };
+        if (!priv) return { shares: [], unreadable: [] };
         const out: Array<{ id: string; from: string; title: string }> = [];
+        const unreadable: string[] = [];
         try {
           let total = 0;
           for (const rec of records.slice(0, MAX_INBOX_RECORDS)) {
@@ -585,33 +604,34 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
               } finally {
                 cryptoEngine.zero(bytes);
               }
-              if (!parsed) continue;
+              if (!parsed) throw new Error('malformed');
               const { meta, data } = parsed;
               // H-A3: sealed meta must be addressed to me; replays of a known shareId are ignored.
-              if (meta.to !== c.accountId) continue;
+              if (meta.to !== c.accountId) throw new Error('not for me');
               if (acceptedShareIds.has(meta.shareId)) continue;
               const owner = pendingShareIds.get(meta.shareId);
               if (owner !== undefined && owner !== rec.id) continue;
               // the vault may have been locked while we were decrypting
               if (store.state().state !== 'unlocked') {
                 clearPending();
-                return { shares: [] };
+                return { shares: [], unreadable: [] };
               }
               pendingShares.set(rec.id, { from: meta.from, shareId: meta.shareId, payload: data });
               pendingShareIds.set(meta.shareId, rec.id);
               out.push({ id: rec.id, from: meta.from, title: data.title });
             } catch {
-              // undecryptable / malformed record: skip
+              // undecryptable, malformed or misaddressed: it still takes room in the inbox, so let the user delete it
+              unreadable.push(rec.id);
             }
           }
         } finally {
           priv = null;
         }
-        return { shares: out };
+        return { shares: out, unreadable };
       } catch (e) {
         if (isLocked(e)) {
           clearPending();
-          return { shares: [] };
+          return { shares: [], unreadable: [] };
         }
         throw e;
       }

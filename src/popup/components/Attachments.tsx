@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { call } from '../api';
 import { useT } from '../i18n';
 import {
-  attachErrorKind, dataUrlToBase64, formatBytes, normalizeMime, safeFileName, validateAttachFile,
+  ATTACH_ERROR_KEY, attachErrorKind, dataUrlToBase64, formatBytes, normalizeMime, safeFileName, validateAttachFile,
 } from '../logic';
 import { Button } from './Button';
 
@@ -35,7 +35,7 @@ export function Attachments({ itemId, onLocked }: { itemId: string; onLocked: ()
   const fail = useCallback((msg: string | undefined) => {
     const k = attachErrorKind(msg);
     if (k === 'locked') { onLocked(); return; }
-    setError(k === 'tooLarge' ? tr('attach.tooLarge') : tr('attach.failed'));
+    setError(tr(ATTACH_ERROR_KEY[k]));
   }, [onLocked, tr]);
 
   const refresh = useCallback(async () => {

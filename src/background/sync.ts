@@ -44,6 +44,8 @@ export interface SyncService {
   register(serverUrl: string): Promise<RpcRes<'sync.register'>>;
   link(serverUrl: string, accountId: string, token: string): Promise<RpcRes<'sync.link'>>;
   now(): Promise<RpcRes<'sync.now'>>;
+  /** server version the last successful sync left behind (0 = none since start) */
+  version(): number;
   disable(): Promise<void>;
   /** drop the stored login and status (local vault untouched) */
   forget(): Promise<void>;
@@ -70,6 +72,8 @@ export function normalizeServerUrl(raw: unknown): string | null {
 
 function errorText(e: unknown): string {
   if (e instanceof SyncError) return `${e.message} (${e.status})`; // fixed strings, no secrets
+  // the master password changed on another device: same way out as a refused login, so the same code
+  if (e instanceof Error && e.message === 'remote blob belongs to a different account') return 'account key changed (401)';
   return 'sync error';
 }
 
@@ -85,6 +89,7 @@ export function createSyncService(deps: SyncDeps): SyncService {
   const debounceMs = deps.debounceMs ?? SYNC_DEBOUNCE_MS;
   let running: Promise<RpcRes<'sync.now'>> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let version = 0;
 
   const unlocked = () => deps.store.state().state === 'unlocked';
 
@@ -110,7 +115,7 @@ export function createSyncService(deps: SyncDeps): SyncService {
     try {
       const client = createClient();
       client.configure(creds);
-      await client.sync(deps.store);
+      version = ((await client.sync(deps.store)) as { version?: number } | undefined)?.version ?? 0;
       await setStatus({ lastSyncAt: clock(), clearError: true });
       return { ok: true };
     } catch (e) {
@@ -170,6 +175,8 @@ export function createSyncService(deps: SyncDeps): SyncService {
       }
       return running;
     },
+
+    version: () => version,
 
     async disable() {
       if (timer) clearTimeout(timer);

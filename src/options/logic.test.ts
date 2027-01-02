@@ -189,6 +189,8 @@ describe('change master password', () => {
   });
   it('maps outcomes', () => {
     expect(classifyChangePw({ ok: true })).toBe('success');
+    expect(classifyChangePw({ ok: true, error: 'account-rekey-failed' })).toBe('pwRekey');
+    expect(classifyChangePw({ ok: false, error: 'sync-first' })).toBe('pwSync');
     expect(classifyChangePw({ ok: false, error: 'wrong-password' })).toBe('pwWrong');
     expect(classifyChangePw({ ok: false, error: 'unlock first' })).toBe('pwLocked');
     expect(classifyChangePw({ ok: false, error: 'boom' })).toBe('pwFail');
