@@ -2,6 +2,7 @@
  * Sync client. Talks to the PassVault sync server (server/). The server only ever sees the
  * serialized, already-encrypted AccountBlob; this client never sends keys or plaintext.
  */
+import { canonical } from '@core/vault/canonical';
 import type { AccountBlob, VaultStore } from '@core/vault/types';
 
 export type FetchFn = typeof fetch;
@@ -10,10 +11,6 @@ export type FetchFn = typeof fetch;
 export const MAX_PUSH_CHARS = 16 * 1024 * 1024;
 /** Body of a vault upload; the blob is base64 and ASCII, so its length is its size in bytes. */
 export const pushBody = (blob: AccountBlob): string => JSON.stringify({ blob: JSON.stringify(blob) });
-
-/** chrome.storage hands objects back with their keys sorted, so a plain JSON comparison sees a change where there is none. */
-const canonical = (blob: AccountBlob | null): string => JSON.stringify(blob, (_, v: unknown) =>
-  v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
 
 export interface SyncConfig {
   serverUrl: string;

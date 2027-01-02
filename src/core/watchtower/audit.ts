@@ -51,6 +51,8 @@ export interface WatchtowerReport {
   /** Item counts the score was computed from (lets a view rescore a filtered report). */
   logins?: number;
   total?: number;
+  /** Items whose password could not be looked up online (offline, service down): their result is unknown, not clean. */
+  unchecked?: string[];
 }
 
 export interface AuditOptions {
@@ -224,14 +226,15 @@ export function runAudit(items: VaultItem[], opts: AuditOptions = {}): Watchtowe
   return build(items, opts, []);
 }
 
-/** Audit plus breach check via an injected checker (e.g. `checkPwned`). Failed lookups are skipped. */
+/** Audit plus breach check via an injected checker (e.g. `checkPwned`). Failed lookups are listed in `unchecked`. */
 export async function runAuditWithBreaches(
   items: VaultItem[],
   checker: BreachChecker,
   opts: AuditOptions = {},
 ): Promise<WatchtowerReport> {
   const breached: WatchtowerIssue[] = [];
-  const cache = new Map<string, number>();
+  const cache = new Map<string, number | null>(); // null: the lookup failed
+  const unchecked: string[] = [];
   for (const it of live(items)) {
     if (it.type !== 'login' && it.type !== 'password') continue;
     const pw = passwordOf(it);
@@ -241,13 +244,14 @@ export async function runAuditWithBreaches(
       try {
         count = await checker(pw);
       } catch {
-        continue;
+        count = null;
       }
       cache.set(pw, count);
     }
-    if (count > 0) {
+    if (count === null) unchecked.push(it.id);
+    else if (count > 0) {
       breached.push({ kind: 'breached', itemId: it.id, title: it.title, hint: `Seen in ${count} breach record(s)`, count });
     }
   }
-  return build(items, opts, breached);
+  return { ...build(items, opts, breached), unchecked };
 }

@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useState } from 'react';
-import type { LockState } from '@/lib/rpc';
+import { LOCKED_CHANNEL, type LockState } from '@/lib/rpc';
 import { call } from './api';
 import { Button } from './components';
 import { LocaleProvider, useT } from './i18n';
@@ -28,19 +28,20 @@ function AppInner() {
 
   // Back in front (web app / desktop window): the vault may have auto-locked meanwhile; never keep showing the list.
   useEffect(() => {
-    const recheck = () => {
-      if (document.visibilityState === 'hidden') return;
+    const recheck = () => { if (document.visibilityState !== 'hidden') read(); };
+    const read = () => {
       void call('vault.state', {}).then((r) => {
         if (r.ok) setBoot((b) => (b.status === 'ready' && b.state === r.data.state ? b : { status: 'ready', state: r.data.state }));
       });
     };
     document.addEventListener('visibilitychange', recheck);
     window.addEventListener('focus', recheck);
-    window.addEventListener('pv:state', recheck); // desktop tray "Lock"
+    const locked = new BroadcastChannel(LOCKED_CHANNEL); // auto-lock, desktop tray "Lock", another window
+    locked.onmessage = read;
     return () => {
       document.removeEventListener('visibilitychange', recheck);
       window.removeEventListener('focus', recheck);
-      window.removeEventListener('pv:state', recheck);
+      locked.close();
     };
   }, []);
 

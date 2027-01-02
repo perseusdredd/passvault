@@ -47,10 +47,13 @@ export interface KdfJson {
   keyLen: number;
 }
 
-interface UserRecord {
-  accountId: string;
+export interface LoginRecord {
   authHash: string; // hex sha256(authKey)
   kdf: KdfJson;
+}
+
+interface UserRecord extends LoginRecord {
+  accountId: string;
   createdAt: number;
 }
 
@@ -150,13 +153,31 @@ export class AuthStore {
     return u && ok ? u.accountId : null;
   }
 
-  /** Password change: new KDF + auth key for the account. Returns an undo (the vault write that belongs to it may still fail), null for an unknown account. */
-  rekey(accountId: string, authKey: string, kdf: KdfJson): (() => void) | null {
+  /** Password change: new KDF + auth key for the account. */
+  rekey(accountId: string, authKey: string, kdf: KdfJson): void {
     const email = this.emailOf(accountId);
     const before = email === null ? undefined : this.users.get(email);
-    if (email === null || !before) return null;
-    this.commit(email, { ...before, authHash: sha(authKey), kdf });
-    return () => this.commit(email, before);
+    if (email !== null && before) this.commit(email, { ...before, ...this.loginRecord(authKey, kdf) });
+  }
+
+  loginRecord(authKey: string, kdf: KdfJson): LoginRecord {
+    return { authHash: sha(authKey), kdf };
+  }
+
+  /** Take over a login that is already stored with its vault. False when users.json could not be written: it applies all the same. */
+  follow(accountId: string, login: LoginRecord): boolean {
+    const email = this.emailOf(accountId);
+    const before = email === null ? undefined : this.users.get(email);
+    if (email === null || !before) return true;
+    const rec = { ...before, authHash: login.authHash, kdf: login.kdf };
+    this.users.set(email, rec);
+    try {
+      this.commit(email, rec);
+      return true;
+    } catch (e) {
+      console.error('users file not written:', e instanceof Error ? e.message : 'unknown');
+      return false;
+    }
   }
 
   emailOf(accountId: string): string | null {

@@ -43,7 +43,12 @@ export async function checkPwned(
   const hash = sha1Hex(password);
   const prefix = hash.slice(0, 5);
   const suffix = hash.slice(5);
-  const res = await fetchFn(rangeUrl + prefix, { headers: { 'Add-Padding': 'true' } });
+  let res = await fetchFn(rangeUrl + prefix, { headers: { 'Add-Padding': 'true' } });
+  // our server allows 300 lookups a minute: a large vault waits for the next minute instead of giving up
+  for (let i = 0; i < 7 && res.status === 429; i++) {
+    await new Promise((r) => setTimeout(r, 10_000));
+    res = await fetchFn(rangeUrl + prefix, { headers: { 'Add-Padding': 'true' } });
+  }
   if (!res.ok) throw new Error(`HIBP request failed (${res.status})`);
   return parseRange(await res.text(), suffix);
 }

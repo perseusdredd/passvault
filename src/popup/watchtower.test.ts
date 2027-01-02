@@ -34,6 +34,9 @@ describe('watchtower logic', () => {
     expect(issueCount(report)).toBe(4);
     const m = mergeBreached(report, { breached: [iss('z')] });
     expect(m.breached).toHaveLength(1);
+    // not reachable this time: the earlier finding stays, a checked one goes
+    const again = mergeBreached({ ...report, breached: [iss('y'), iss('z')] }, { breached: [], unchecked: ['z'] });
+    expect(again.breached.map((b) => b.itemId)).toEqual(['z']);
     expect(issueCount(m)).toBe(5);
     expect(watchtowerBadge(0)).toBe('');
     expect(watchtowerBadge(5)).toBe('5');

@@ -54,9 +54,10 @@ describe('payload shaping', () => {
     const p = buildShareablePayload(item);
     expect(p).toEqual({
       title: 'GitHub',
+      type: 'login',
       fields: [
-        { label: 'User', value: 'alice' },
-        { label: 'Password', value: 'pw!' },
+        { label: 'User', value: 'alice', kind: 'text', id: 'u' },
+        { label: 'Password', value: 'pw!', kind: 'password', id: 'p' },
       ],
       totp: 'otpauth://totp/x?secret=ABC',
       notes: 'n',

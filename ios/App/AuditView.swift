@@ -100,8 +100,9 @@ struct AuditView: View {
         Task {
             defer { checking = false }
             do {
-                audit = try await model.call("ui.watchtower", ["breaches": true])
-                model.show(model.t("wt.breachDone"))
+                let result: Audit = try await model.call("ui.watchtower", ["breaches": true])
+                audit = result
+                model.show(result.note ?? model.t("wt.breachDone"))
             } catch { model.show(error) }
         }
     }

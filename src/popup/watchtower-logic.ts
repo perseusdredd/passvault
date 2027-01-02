@@ -99,9 +99,10 @@ export function issueCount(report: ReportLike): number {
   return watchtowerSections(report).reduce((n, s) => n + s.rows.length, 0);
 }
 
-/** Replace the breached category of a report with the online result. */
-export function mergeBreached<T extends { breached: unknown[] }>(base: T, online: { breached: T['breached'] }): T {
-  return { ...base, breached: online.breached };
+/** Put the online result into a report. What could not be looked up this time keeps its earlier finding. */
+export function mergeBreached<T extends { breached: Array<{ itemId: string }> }>(base: T, online: { breached: T['breached']; unchecked?: string[] }): T {
+  const unknown = new Set(online.unchecked);
+  return { ...base, breached: [...online.breached, ...base.breached.filter((b) => unknown.has(b.itemId))] };
 }
 
 /** Badge text for the vault button: '' for none, capped at 99+. */

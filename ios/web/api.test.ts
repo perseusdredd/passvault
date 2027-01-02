@@ -91,6 +91,17 @@ describe('iOS core API', () => {
     expect(JSON.stringify(await call('ui.detail', { id }))).not.toContain('"privateKey"');
   });
 
+  it('a password that a sync brought while the editor was open is not put back', async () => {
+    const { id } = await save('Bank', (d) => { d.sections[0]!.fields[1]!.value = 'old-pw'; });
+    const draft = await call<Draft>('ui.draft', { id });
+    const cur: VaultItem = (await raw('items.get', { id })).item;
+    await raw('items.save', { item: { ...cur, sections: cur.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.kind === 'password' ? { ...f, value: 'NEW-pw' } : f)) })) } });
+    draft.notes = 'branch phone';
+    await call('ui.save', { draft });
+    const after: VaultItem = (await raw('items.get', { id })).item;
+    expect([after.notes, after.sections[0]!.fields[1]!.value]).toEqual(['branch phone', 'NEW-pw']);
+  });
+
   it('an edit of an item that is gone is refused, not saved as new', async () => {
     const { id } = await save('Gone');
     const draft = await call<Draft>('ui.draft', { id });

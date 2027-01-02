@@ -359,7 +359,7 @@ export function passwordStrength(pw: string): PwStrength {
 }
 
 export type ChangePwResult = { ok: boolean; error?: string };
-export type ChangePwOutcome = 'success' | 'pwRekey' | 'pwSync' | 'pwUnknown' | 'pwServerOld' | 'pwWrong' | 'pwWait' | 'pwLocked' | 'pwFail';
+export type ChangePwOutcome = 'success' | 'pwRekey' | 'pwSync' | 'pwUnknown' | 'pwOnServer' | 'pwServerOld' | 'pwWrong' | 'pwWait' | 'pwLocked' | 'pwFail';
 
 /** Map the rpc result (or a thrown error message) to an outcome. */
 export function classifyChangePw(r: ChangePwResult | { thrown: string }): ChangePwOutcome {
@@ -374,6 +374,7 @@ function classifyChangePwError(error: string | undefined): ChangePwOutcome {
   if (m.startsWith('throttled')) return 'pwWait';
   if (m === 'sync-first') return 'pwSync';
   if (m === 'rekey-unknown') return 'pwUnknown';
+  if (m === 'changed-on-server') return 'pwOnServer';
   if (m === 'server-old') return 'pwServerOld';
   if (m.includes('unlock') || m.includes('locked')) return 'pwLocked';
   return 'pwFail';

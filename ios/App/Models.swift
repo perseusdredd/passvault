@@ -170,6 +170,7 @@ struct Audit: Decodable {
         var id: String { category + itemId }
     }
     let score: Int
+    let note: String?
     let band: String
     let bandText: String
     let count: Int

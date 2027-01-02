@@ -86,7 +86,8 @@ export function Watchtower({ onBack, onOpen, onLocked, onCount, titleOf, onChang
     }
     setError(null);
     setReport((cur) => (cur ? { ...mergeBreached(cur, r.data.report), score: r.data.report.score } : r.data.report));
-    setNotice(tr('wt.breachDone'));
+    const missed = r.data.report.unchecked?.length ?? 0;
+    setNotice(missed ? tr('wt.breachPartial', { n: missed }) : tr('wt.breachDone'));
   }, [onLocked, tr]);
 
   const merge = useCallback(async (ids: string[]) => {

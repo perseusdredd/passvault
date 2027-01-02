@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -155,10 +155,27 @@ describe('a write that fails', () => {
 
     rmdirSync(join(dir, 'data.json.tmp'));
     rmdirSync(join(dir, 'users.json.tmp'));
-    const undo = users.rekey('acc', 'E'.repeat(43), kdf as never);
-    expect(users.verify('u@example.com', authKey)).toBeNull();
-    undo?.();
-    expect(users.verify('u@example.com', authKey)).toBe('acc');
+    rmSync(dir, { recursive: true });
+  });
+
+  it('a password change cut off between the two files is finished at the next start', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pv-crash-'));
+    const [dataFile, usersFile] = [join(dir, 'data.json'), join(dir, 'users.json')];
+    const store = new BlobStore(dataFile);
+    const users = new AuthStore('s', usersFile);
+    store.createAccount('acc', '');
+    store.addSession('acc', 'phone');
+    users.create('u@example.com', 'acc', authKey, kdf as never);
+    store.put('acc', 'new-vault', { keepSession: 'pc', login: users.loginRecord('E'.repeat(43), kdf as never) }); // killed here
+
+    for (let start = 0; start < 2; start++) {
+      const s = await startServer(0, { serverSecret: 's', dataFile, usersFile });
+      const login = (key: string) => fetch(`http://127.0.0.1:${s.port}/v1/auth/login`, { method: 'POST', body: JSON.stringify({ email: 'u@example.com', authKey: key }) });
+      expect((await login(authKey)).status).toBe(401);
+      expect((await login('E'.repeat(43))).status).toBe(200);
+      await s.close();
+      expect(readFileSync(dataFile, 'utf8')).not.toContain('"login"'); // done once: it must not undo a later change
+    }
     rmSync(dir, { recursive: true });
   });
 });

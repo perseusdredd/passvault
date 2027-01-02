@@ -26,10 +26,9 @@ await startBackground({
     : undefined,
 });
 
-// Tray menu "Lock" (src-tauri main.rs lock_vault) calls this; the app re-reads the lock state on 'pv:state'.
+// Tray menu "Lock" (src-tauri main.rs lock_vault) calls this.
 (window as unknown as { __pvLock?: () => Promise<void> }).__pvLock = async () => {
   await chrome.runtime.sendMessage({ __passvault: true, method: 'vault.lock', payload: {} });
-  window.dispatchEvent(new Event('pv:state'));
 };
 
 // Website links: WebView2 refuses new windows, so http(s) links open in the default browser.

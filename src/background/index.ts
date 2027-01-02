@@ -1,3 +1,4 @@
+import { announce, LOCKED_CHANNEL } from '@/lib/rpc';
 import { PassVaultStore } from '@core/vault/store';
 import { ChromeBlobStorage } from '@core/vault/chromeStorage';
 import { createHandlers } from './handlers';
@@ -47,6 +48,7 @@ export async function startBackground(
     onClipboardAlarm: () => clipboard.flush(),
     onOtherAlarm: (name) => sync.onAlarm(name),
     onLocked: () => {
+      announce(LOCKED_CHANNEL); // an unattended window must not keep showing an item
       clipboard.flushPending(); // auto-lock: a copied secret does not outlive the unlocked vault
       void sync.flush();
     },

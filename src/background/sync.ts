@@ -7,7 +7,7 @@ import { SyncClient, SyncError } from '@core/sync';
 import type { SyncConfig } from '@core/sync';
 import type { VaultStore } from '@core/vault/types';
 import type { Settings } from '@core/models/settings';
-import { SYNCED_CHANNEL, type RpcRes } from '@/lib/rpc';
+import { announce, SYNCED_CHANNEL, type RpcRes } from '@/lib/rpc';
 import { chromeKv, type Kv } from './kv';
 
 export const SYNC_ALARM = 'passvault-sync';
@@ -144,11 +144,7 @@ export function createSyncService(deps: SyncDeps): SyncService {
       client.configure(creds);
       const r = (await client.sync(deps.store)) as { version?: number; merged?: boolean } | undefined;
       version = r?.version ?? 0;
-      if (r?.merged) {
-        const ch = new BroadcastChannel(SYNCED_CHANNEL);
-        ch.postMessage(version);
-        ch.close();
-      }
+      if (r?.merged) announce(SYNCED_CHANNEL);
       await setStatus({ lastSyncAt: clock(), clearError: true });
       if (unlocked() && (await deps.getSettings()).sync.enabled) listen();
       return { ok: true };

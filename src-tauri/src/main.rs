@@ -208,6 +208,14 @@ mod system {
     /// Clipboard state right after our last copy; 0 = nothing of ours to clear.
     static COPIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+    /// The timed clear (or the one on lock): what the user copied since then, here or in another program, is not ours.
+    /// 0 = our copy went through the WebView fallback, so nobody can tell: clear.
+    pub fn clear_secret() -> Result<(), String> {
+        let ours = COPIED.load(std::sync::atomic::Ordering::SeqCst);
+        if ours != 0 && ours != unsafe { GetClipboardSequenceNumber() } { return Ok(()); }
+        clear_clipboard()
+    }
+
     /// On quit the timed clear never runs: empty the clipboard now if it still holds what we put there.
     pub fn clear_own_copy() {
         let ours = COPIED.load(std::sync::atomic::Ordering::SeqCst);
@@ -246,12 +254,13 @@ mod system {
                     set_data(RegisterClipboardFormatW(windows::core::w!("CanUploadToCloudClipboard")), &zero)
                 })();
                 let _ = unsafe { CloseClipboard() };
-                let now = if text.is_empty() { 0 } else { unsafe { GetClipboardSequenceNumber() } };
+                let now = if text.is_empty() || r.is_err() { 0 } else { unsafe { GetClipboardSequenceNumber() } };
                 COPIED.store(now, std::sync::atomic::Ordering::SeqCst);
                 return r;
             }
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
+        COPIED.store(0, std::sync::atomic::Ordering::SeqCst); // the WebView writes this one
         Err("clipboard busy".into())
     }
 }
@@ -365,7 +374,7 @@ async fn write_clipboard(window: tauri::WebviewWindow, text: String) -> Result<(
 }
 #[tauri::command]
 async fn clear_clipboard() -> Result<(), String> {
-    #[cfg(windows)] { tauri::async_runtime::spawn_blocking(system::clear_clipboard).await.map_err(|e| e.to_string())? }
+    #[cfg(windows)] { tauri::async_runtime::spawn_blocking(system::clear_secret).await.map_err(|e| e.to_string())? }
     #[cfg(not(windows))] { Err("unsupported".into()) }
 }
 

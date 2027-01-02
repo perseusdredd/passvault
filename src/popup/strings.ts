@@ -388,6 +388,7 @@ export const strings = d({
   'wt.breachCheck': { tr: 'Sızıntıları çevrimiçi kontrol et', en: 'Check for breaches online' },
   'wt.breachChecking': { tr: 'Kontrol ediliyor…', en: 'Checking…' },
   'wt.breachNote': { tr: 'HaveIBeenPwned sorgulanır (k-anonimlik): parolanız asla gönderilmez, yalnızca özetinin ilk 5 karakteri iletilir.', en: 'Queries HaveIBeenPwned using k-anonymity: your password is never sent, only the first 5 characters of its hash.' },
+  'wt.breachPartial': { tr: '{n} parola kontrol edilemedi. Bağlantını kontrol edip yeniden dene.', en: '{n} password(s) could not be checked. Check your connection and try again.' },
   'wt.breachDone': { tr: 'Sızıntı kontrolü tamamlandı.', en: 'Breach check complete.' },
   'kit.open': { tr: 'Acil durum kiti', en: 'Emergency kit' },
   'kit.title': { tr: 'Acil durum kitini indir', en: 'Download emergency kit' },

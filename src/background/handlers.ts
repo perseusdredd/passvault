@@ -1,5 +1,5 @@
 import { contentKey } from '@core/portability/dedupe';
-import type { FrameContext, RpcHandlers, SenderContext } from '@/lib/rpc';
+import { announce, LOCKED_CHANNEL, type FrameContext, type RpcHandlers, type SenderContext } from '@/lib/rpc';
 import type { VaultStore } from '@core/vault/types';
 import { profileValues, PROFILE_TYPES } from '@core/vault/profile';
 import { uriMatchesOrigin, b64DecodedLength, baseDomain, itemOtp, siteNeverFill } from '@core/vault/store';
@@ -344,6 +344,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       clipboard.flushPending(); // a copied secret waiting for its timed clear goes now
       clearPending();
       void sync.flush();
+      announce(LOCKED_CHANNEL);
       deps.onStateChanged?.();
       return { ok: true };
     },
@@ -384,16 +385,17 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
           // The server login is derived from the password, and the server copy is replaced: merge other devices'
           // changes in first, then change both places together. One more try when a device synced in between.
           const signedIn = await account.signedIn();
-          const change = async (): Promise<boolean | 'sync-first' | 'rekey-unknown' | 'server-old'> => {
+          const change = async (): Promise<boolean | 'sync-first' | 'rekey-unknown' | 'server-old' | 'changed-on-server'> => {
             if (!signedIn) return store.changeMasterPassword(oldPassword, newPassword);
             if (!(await sync.now()).ok) return 'sync-first';
-            let refused = false;
+            let step: 'local' | 'server' | 'saving' = 'local';
             return store.changeMasterPassword(oldPassword, newPassword, async (next, authKey) => {
-              refused = true;
+              step = 'server';
               await account.rekey(next, authKey, sync.version());
-              refused = false;
+              step = 'saving';
             }).catch((e: Error) => {
-              if (!refused) throw e;
+              if (step === 'saving') return 'changed-on-server';
+              if (step === 'local') throw e;
               return e.message === 'rekey-unknown' || e.message === 'server-old' ? e.message : 'sync-first';
             });
           };

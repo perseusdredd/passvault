@@ -4,6 +4,7 @@
  * Decrypted state (keys + item index) lives only between unlock() and lock().
  */
 import { loginField } from '@core/models/login';
+import { canonical } from './canonical';
 import { foldSearch } from '@core/models/tag';
 import { isHotp, parseOtpauth } from '@core/totp';
 import { cryptoEngine } from '@core/crypto/engine';
@@ -102,7 +103,7 @@ function diverged(a: VaultItem, b: VaultItem, maxHistory: number): boolean {
 }
 
 const MERGE_KEYS = ['type', 'title', 'tags', 'favorite', 'archived', 'uris', 'sections', 'notes', 'totp', 'passkey', 'faviconUrl'] as const;
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
 /** Three-way merge of a list: `win` in its order, with what only `lose` added, changed or removed since `base`. */
 function mergeList<T>(win: T[], lose: T[], base: T[], key: (t: T) => string): T[] {
@@ -946,7 +947,7 @@ export class PassVaultStore implements VaultStore {
     return this.exclusive(async () => {
       const g = this.gen;
       const d = this.draft();
-      const id = await this.writeItem(d, item);
+      const id = await this.writeItem(d, await this.rebased(item));
       await this.commit(d, g);
       return { id };
     });
@@ -1007,6 +1008,21 @@ export class PassVaultStore implements VaultStore {
   }
 
   /** Seal an item into the draft; callers hold the exclusive() mutex and commit. `files`: take item.attachments instead of the stored ones. */
+  /**
+   * An editor can stay open while a sync brings a newer version: then what was edited goes on top of that version,
+   * and everything the editor did not touch stays as it is now.
+   */
+  private async rebased(item: VaultItem): Promise<VaultItem> {
+    const from = item.lineage?.at(-1);
+    const stored = from && this.blob?.items.find((i) => i.id === item.id);
+    if (!from || !stored) return item;
+    const cur = await this.openItem(stored);
+    const snap = ownId(cur) === from ? undefined : cur.history?.find((h) => histId(h) === from);
+    if (!snap) return item;
+    const ik = await cryptoEngine.unwrapKey(this.vaultKey(stored.vaultId), stored.wrappedItemKey, wrapItemAad(stored.vaultId, item.id));
+    return mergeCopies(item, cur, await this.openSnapshot(ik, item.id, snap.snapshot));
+  }
+
   private async writeItem(d: Draft, item: VaultItem, opts: { dropHistory?: boolean; noHistory?: boolean | undefined; files?: boolean } = {}): Promise<string> {
       this.requireUnlocked();
       const { blob } = d;

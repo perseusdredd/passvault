@@ -349,6 +349,25 @@ describe('sync integrity', () => {
   const withPw = (i: VaultItem, value: string): VaultItem => ({ ...i, sections: i.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.id === 'pw' ? { ...f, value } : f)) })) });
   const tick = () => new Promise((r) => setTimeout(r, 5));
 
+  it('an editor that was open while a sync brought a newer version changes only what was edited', async () => {
+    const { a, b, id } = await pair();
+    const open = (await a.getItem(id))!;
+    await tick();
+    await b.updateItem(id, (i) => ({ ...withPw(i, 'NEW'), favorite: true }));
+    await a.importBlob(await exportOrFail(b));
+    // editors rebuild the fields, with their keys in another order
+    const edited = { ...open, notes: 'branch phone', updatedAt: Date.now(), sections: open.sections.map((s) => ({ fields: s.fields.map((f) => Object.fromEntries(Object.entries(f).reverse())), id: s.id })) } as unknown as VaultItem;
+    await a.saveItem(edited);
+    const now = (await a.getItem(id))!;
+    expect([pw(now), now.notes, now.favorite]).toEqual(['NEW', 'branch phone', true]);
+    // what both changed: the editor wins, the other value stays in the history
+    await a.saveItem(withPw({ ...open, notes: 'branch phone' }, 'MINE'));
+    expect(pw(await a.getItem(id))).toBe('MINE');
+    const earlier: unknown[] = [];
+    for (const h of await a.listHistory(id)) { await a.restoreVersion(id, h.index); earlier.push(pw(await a.getItem(id))); }
+    expect(earlier).toContain('NEW');
+  });
+
   it('two devices changed one item apart: both changes survive, whoever saved more often or last', async () => {
     for (const passwordFirst of [true, false]) {
       const { a, b, id } = await pair();

@@ -18,6 +18,8 @@ interface AccountRecord {
   blob: BlobRecord | null;
   publicKey?: string;
   inbox?: InboxItem[];
+  /** password change in progress: the login that goes with `blob`, until users.json has it */
+  login?: unknown;
 }
 
 export interface InboxItem {
@@ -64,6 +66,15 @@ export class BlobStore {
     if (acc) this.commit(id, onlySession(acc, keep));
   }
 
+  forgetLogin(id: string): void {
+    const acc = this.accounts.get(id);
+    if (acc?.login) this.commit(id, { ...acc, login: undefined });
+  }
+
+  logins(): Array<[string, unknown]> {
+    return [...this.accounts].flatMap(([id, a]) => (a.login ? [[id, a.login] as [string, unknown]] : []));
+  }
+
   get(id: string): BlobRecord | null {
     return this.accounts.get(id)?.blob ?? null;
   }
@@ -72,11 +83,11 @@ export class BlobStore {
     return this.accounts.get(id)?.blob?.version ?? 0;
   }
 
-  /** Store a new blob; caller has already checked If-Match. Returns the new version. `keepSession`: also sign every other device out. */
-  put(id: string, blobJson: string, keepSession?: string): number {
+  /** Store a new blob; caller has already checked If-Match. Returns the new version. `rekey`: a password change, so also store its login and sign every other device out. */
+  put(id: string, blobJson: string, rekey?: { keepSession: string; login: unknown }): number {
     const acc = this.need(id);
     const version = (acc.blob?.version ?? 0) + 1;
-    this.commit(id, { ...(keepSession === undefined ? acc : onlySession(acc, keepSession)), blob: { blobJson, version, updatedAt: Date.now() } });
+    this.commit(id, { ...(rekey ? { ...onlySession(acc, rekey.keepSession), login: rekey.login } : acc), blob: { blobJson, version, updatedAt: Date.now() } });
     return version;
   }
 

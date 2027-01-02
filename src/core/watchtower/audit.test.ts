@@ -111,6 +111,25 @@ describe('audit checks', () => {
 });
 
 describe('hibp', () => {
+  it('says which passwords could not be looked up, asking once per password', async () => {
+    const checker = vi.fn(async (pw: string) => { if (pw === 'down') throw new Error('offline'); return pw === 'leaked' ? 3 : 0; });
+    const r = await runAuditWithBreaches([item('a', { pw: 'down' }), item('b', { pw: 'leaked' }), item('c', { pw: 'down' }), item('d', { pw: STRONG })], checker, { now: NOW });
+    expect(r.unchecked).toEqual(['a', 'c']);
+    expect(r.breached.map((i) => i.itemId)).toEqual(['b']);
+    expect(checker).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits when the server says it is too fast', async () => {
+    vi.useFakeTimers();
+    try {
+      let n = 0;
+      const p = checkPwned('x', async () => ({ ok: ++n > 2, status: n > 2 ? 200 : 429, text: async () => '' }));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await p).toBe(0);
+      expect(n).toBe(3);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('parses count and only sends the 5-char prefix', async () => {
     const pw = 'P@ssw0rd-test';
     const hash = sha1Hex(pw);

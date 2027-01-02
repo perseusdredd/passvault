@@ -117,6 +117,13 @@ export function createApi() {
     };
   };
 
+  let editing: VaultItem | null = null;
+  /** The version the editor started from: the store puts the edits on top of what a sync brought meanwhile. */
+  const opened = async (id: string) => {
+    const now = await item(id); // throws when it is gone
+    return editing?.id === id ? editing : now;
+  };
+
   const importResult = (p: ImportParse) => {
     if (!p.ok) throw new Error(tr(p.error));
     pendingImport = p.items;
@@ -176,6 +183,7 @@ export function createApi() {
       report = null;
       pendingImport = null;
       lockedImport = null;
+      editing = null;
       return send('vault.lock', {});
     },
     'ui.signin': async (a: { serverUrl: string; email: string; masterPassword: string; secretKey: string }) => {
@@ -287,13 +295,13 @@ export function createApi() {
       if (password && pw) pw.value = password;
       return draftOf(it, true);
     },
-    'ui.draft': async ({ id }: { id: string }) => draftOf(await item(id), false),
+    'ui.draft': async ({ id }: { id: string }) => draftOf(editing = await item(id), false),
     /** Merge the editor's fields into the stored item. Validation problems come back per field; anything else throws. */
     'ui.save': async ({ draft: d }: { draft: Draft }) => {
       const now = Date.now();
       const base = d.isNew
         ? L.newItem(d.type, (await send('vaults.list', {})).vaults[0]?.id ?? 'default', d.id, now)
-        : await item(d.id);
+        : await opened(d.id);
       const next: VaultItem = {
         ...base, title: d.title, uris: d.uris, notes: d.notes, tags: L.parseTags(d.tags),
         sections: d.sections.map((s) => ({
@@ -393,8 +401,10 @@ export function createApi() {
     'ui.watchtower': async ({ breaches, cached }: { breaches?: boolean; cached?: boolean }) => {
       if (cached && report) return watchtower();
       const fresh = (await send('watchtower.run', breaches ? { includeBreaches: true } : {})).report;
-      report = report && !breaches ? L.mergeBreached(fresh, report) : fresh; // keep the last online result
-      return watchtower();
+      // keep the last online result, also for passwords that could not be looked up this time
+      report = !report ? fresh : breaches ? L.mergeBreached({ ...fresh, breached: report.breached }, fresh) : L.mergeBreached(fresh, report);
+      const missed = fresh.unchecked?.length ?? 0;
+      return { ...(await watchtower()), ...(breaches ? { note: missed ? tr('wt.breachPartial', { n: missed }) : tr('wt.breachDone') } : {}) };
     },
     'ui.wtIgnore': async ({ category, itemId, on }: { category: L.WatchtowerCategory; itemId: string; on: boolean }) => {
       localStorage.setItem(L.WT_IGNORE_KEY, JSON.stringify(L.toggleIgnored(L.parseIgnored(stored(L.WT_IGNORE_KEY)), category, itemId, on)));

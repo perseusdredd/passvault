@@ -38,9 +38,10 @@ describe('account share helpers', () => {
       meta,
       data: {
         title: 'Site',
+        type: 'login',
         fields: [
-          { label: 'Username', value: 'bob' },
-          { label: 'Password', value: 'pw' },
+          { label: 'Username', value: 'bob', kind: 'text', id: 'u' },
+          { label: 'Password', value: 'pw', kind: 'password', id: 'p' },
         ],
         totp: 'otpauth://totp/x?secret=ABC',
         notes: 'n',
@@ -71,6 +72,20 @@ describe('account share helpers', () => {
     expect(it1.totp).toBe(base.totp);
     expect(it1.notes).toBe('n');
     expect(it1.history).toBeUndefined();
+  });
+
+  it('keeps the 2FA code of a field, what is secret, and the kind of item', () => {
+    const f = (id: string, label: string, kind: string, value: string, concealed?: boolean) => ({ id, label, kind, value, ...(concealed ? { concealed } : {}) });
+    const src = (type: string, fields: object[]) => ({ id: 'i', type, title: 't', vaultId: '', tags: [], favorite: false, archived: false, trashed: false, createdAt: 0, updatedAt: 0, uris: [], sections: [{ id: 's', fields }] }) as unknown as VaultItem;
+    const received = (i: VaultItem) => payloadToItem(parseSharePayload(JSON.parse(JSON.stringify(buildSharePayload(i, meta))))!.data, 'v');
+    const login = received(src('login', [f('password', 'Password', 'password', 'a', true), f('otp', 'One-time password', 'otp', 'GEZDGNBVGY3TQOJQ'), f('f-9x', 'Şifre 2', 'password', 'gizli', true)]));
+    expect(login.totp).toBe('GEZDGNBVGY3TQOJQ');
+    expect(login.sections[0]!.fields).toMatchObject([{ id: 'password', concealed: true }, { id: 'f1', kind: 'password', concealed: true }]);
+    const card = received(src('creditCard', [f('number', 'Card number', 'number', '4111111111111111', true), f('cvv', 'CVV', 'password', '123', true)]));
+    expect(card).toMatchObject({ type: 'creditCard', sections: [{ fields: [{ id: 'number', kind: 'number', concealed: true }, { id: 'cvv' }] }] });
+    // a payload may say anything: unknown kinds, a file item, two fields with one id
+    const odd = parseSharePayload({ v: 1, meta: meta, data: { title: 't', type: 'passkey', fields: [{ label: 'Token', value: 'x', kind: 'file', id: 'a' }, { label: 'b', value: 'y', id: 'a' }] } })!;
+    expect(payloadToItem(odd.data, 'v')).toMatchObject({ type: 'login', sections: [{ fields: [{ id: 'a', kind: 'password' }, { id: 'f1', kind: 'text' }] }] });
   });
 
   it('parseSharePayload rejects malformed input', () => {

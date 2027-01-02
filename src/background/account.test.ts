@@ -129,6 +129,30 @@ describe('email account: sign up on one device, sign in on another', () => {
     expect((await b.call('items.list', {})).items).toHaveLength(3);
   });
 
+  it('sign-up whose answer got lost is finished by trying again', async () => {
+    const a = await device();
+    await a.call('vault.create', { masterPassword: 'm' });
+    await a.call('account.requestCode', { serverUrl: url, email: 'lost@example.com' });
+    const args = { serverUrl: url, email: 'lost@example.com', code: mails.at(-1)!.code, masterPassword: 'm' };
+    const real = globalThis.fetch;
+    let down = false;
+    globalThis.fetch = (async (u: string, i?: RequestInit) => {
+      if (down) throw new TypeError('offline');
+      const r = await real(u, i);
+      if (String(u).endsWith('/register')) { down = true; throw new TypeError('offline'); }
+      return r;
+    }) as typeof fetch;
+    try {
+      expect(await a.call('account.signup', args)).toEqual({ ok: false, error: 'network' });
+    } finally { globalThis.fetch = real; }
+    // somebody else's vault cannot take the account over this way
+    const b = await device();
+    await b.call('vault.create', { masterPassword: 'm' });
+    expect(await b.call('account.signup', args)).toEqual({ ok: false, error: 'invalid-code' });
+    expect(await a.call('account.signup', args)).toEqual({ ok: true });
+    expect((await a.call('sync.now', {})).ok).toBe(true);
+  });
+
   it('never replaces a local vault that has items', async () => {
     const d = await device();
     const { secretKey } = await d.call('vault.create', { masterPassword: 'x' });
@@ -213,6 +237,17 @@ describe('master password change on a synced device', () => {
     expect((await a.call('sync.now', {})).error).toMatch(/\(401\)$/);
     expect(await a.call('account.relogin', { masterPassword: 'new' })).toEqual({ ok: true });
     expect((await a.call('sync.now', {})).ok).toBe(true);
+    expect(await a.unlocksWith('new')).toBe(true);
+  });
+
+  it('the server took the new password but this disk refuses it: says so, and the new one signs in again', async () => {
+    const a = await signedUp('disk-full@example.com');
+    const storage = (a.store as unknown as { storage: MemStorage }).storage;
+    const save = storage.saveBlob.bind(storage);
+    intercept([[/rekey$/, async (go) => { storage.saveBlob = async () => { throw new Error('disk full'); }; return go(); }]]);
+    expect(await a.call('vault.changePassword', change)).toEqual({ ok: false, error: 'changed-on-server' });
+    storage.saveBlob = save;
+    expect(await a.call('account.relogin', { masterPassword: 'new' })).toEqual({ ok: true });
     expect(await a.unlocksWith('new')).toBe(true);
   });
 

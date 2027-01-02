@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { scheduleBackups } from './backup';
 import { serveWeb } from './static';
 import { createHibpProxy, type UpstreamFetch } from './hibp';
-import { AuthStore, consoleMailer, normalizeEmail, resendMailer, validAuthKey, validKdf, type Mailer } from './auth';
+import { AuthStore, type LoginRecord, consoleMailer, normalizeEmail, resendMailer, validAuthKey, validKdf, type Mailer } from './auth';
 
 const MAX_BODY = 16 * 1024 * 1024;
 const MAX_SHARE_BODY = 64 * 1024;
@@ -211,6 +211,10 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
   };
 
   const auth = new AuthStore(opts.serverSecret ?? process.env.SERVER_SECRET ?? randomBytes(32).toString('hex'), opts.usersFile);
+  const dropLogin = (id: string): void => {
+    try { store.forgetLogin(id); } catch { /* still right, and applied again at the next start */ }
+  };
+  for (const [id, login] of store.logins()) if (auth.follow(id, login as LoginRecord)) dropLogin(id);
   const mailer: Mailer = opts.mailer ?? consoleMailer;
   const anonymousAccounts = opts.anonymousAccounts ?? process.env.ANON_ACCOUNTS !== '0';
   const newSession = (accountId: string): string => {
@@ -285,6 +289,7 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
       if (!h || !authorized(req, id) || auth.emailOf(id) !== email) return send(res, 401, { error: 'unauthorized' });
       const kdf = validKdf(body.kdf);
       if (!kdf || !validAuthKey(body.authKey)) return send(res, 400, { error: 'invalid request' });
+      store.forgetLogin(id); // a leftover one would win over this change
       auth.rekey(id, body.authKey, kdf);
       store.clearSessions(id, h);
       return send(res, 200, { ok: true });
@@ -462,14 +467,10 @@ export async function startServer(port = 0, opts: ServerOptions = {}): Promise<S
       if (!kdf || !validAuthKey(body.authKey) || typeof body.blob !== 'string') return send(res, 400, { error: 'invalid request' });
       const current = store.currentVersion(rid);
       if (body.version !== current) return send(res, 409, { version: current });
-      const undo = auth.rekey(rid, body.authKey, kdf);
-      let version: number;
-      try {
-        version = store.put(rid, body.blob, h);
-      } catch (e) {
-        undo?.();
-        throw e;
-      }
+      // one write decides: the login is stored next to the blob until users.json has it too (if need be at the next start)
+      const login = auth.loginRecord(body.authKey, kdf);
+      const version = store.put(rid, body.blob, { keepSession: h, login });
+      if (auth.follow(rid, login)) dropLogin(rid);
       return send(res, 200, { version });
     }
 

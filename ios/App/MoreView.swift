@@ -155,6 +155,7 @@ struct ReloginView: View {
             SecretField(title: model.t("unlock.master"), text: $password)
         } submit: {
             try await model.run("ui.relogin", ["password": password])
+            await model.refreshBiometrics() // sealed with the old password, so the core dropped it
             model.changed()
             return model.t("relogin.done")
         }

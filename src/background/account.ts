@@ -87,7 +87,13 @@ export function createAccount(deps: Deps) {
       // the first upload needs the vault open; we hold the (just verified) password anyway
       if (deps.store.state().state === 'locked' && !(await deps.unlock(masterPassword)).ok) return { ok: false, error: 'wrong-password' };
       return net(async () => {
-        const r = await post(url, '/v1/auth/register', { email: email.trim(), code, kdf: auth.kdf, authKey: auth.authKey });
+        let r = await post(url, '/v1/auth/register', { email: email.trim(), code, kdf: auth.kdf, authKey: auth.authKey }).catch(() => null);
+        if (!r || r.status === 400 || r.status === 409) {
+          // an earlier answer may have got lost after the server made the account: only this vault can sign in to that one
+          const mine = await post(url, '/v1/auth/login', { email: email.trim(), authKey: auth.authKey });
+          if (mine.ok) r = mine;
+          else if (!r) return { ok: false, error: 'network' };
+        }
         if (r.status === 400) return { ok: false, error: ((await r.json()) as { error?: string }).error === 'invalid code' ? 'invalid-code' : 'invalid' };
         if (r.status === 409) return { ok: false, error: 'email-taken' };
         if (!r.ok) return { ok: false, error: httpError(r) };

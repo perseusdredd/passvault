@@ -9,6 +9,13 @@ import type { WatchtowerReport } from '@core/watchtower';
 
 /** BroadcastChannel: another device's changes were just merged in, open lists reload */
 export const SYNCED_CHANNEL = 'pv:synced';
+/** BroadcastChannel: the vault was locked, open windows drop what they show */
+export const LOCKED_CHANNEL = 'pv:locked';
+export function announce(channel: string): void {
+  const ch = new BroadcastChannel(channel);
+  ch.postMessage(1);
+  ch.close();
+}
 
 export type LockState = 'uninitialized' | 'locked' | 'unlocked';
 
