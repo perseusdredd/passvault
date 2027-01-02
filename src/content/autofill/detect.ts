@@ -360,6 +360,8 @@ const saysSignIn = (b: HTMLElement): boolean => {
   const text = norm(`${b.textContent ?? ''} ${(b as HTMLButtonElement).value ?? ''} ${b.getAttribute('aria-label') ?? ''}`);
   return SIGN_IN_TEXT.test(text) && !/\b(with|ile)\b/.test(text); // "Continue with Google" is another way in
 };
+/** untyped buttons in a sign-in form that do something else: the eye, another way in, a lost password */
+const OTHER_BUTTON = /\b(with|ile|show|hide|eye|g[oö]ster|gizle|forgot|unuttum)\b/;
 const SIGN_IN_TEXT = /\b(sign|log)[ -]?(in|on)\b|giri[sş]|oturum a[cç]|\b(continue|next|submit|devam|ileri)\b/;
 
 /**
@@ -374,5 +376,8 @@ export function findSubmit(container: Element, inputs: HTMLInputElement[]): HTML
   const last = inputs[inputs.length - 1];
   const after = last ? buttons.filter((b) => last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
   const marked = (b: HTMLElement) => !!(b as HTMLButtonElement).form && b.getAttribute('type')?.toLowerCase() === 'submit';
-  return after.find(marked) ?? after.find(saysSignIn) ?? buttons.find(marked) ?? after.find(isSignInButton) ?? after[0] ?? buttons[0] ?? null;
+  const submits = (b: HTMLElement) => !!(b as HTMLButtonElement).form && (b as HTMLButtonElement).type === 'submit';
+  return after.find(marked) ?? after.find((b) => submits(b) && saysSignIn(b)) ?? buttons.find(marked)
+    ?? after.find((b) => submits(b) && /\p{L}{2}/u.test(b.textContent ?? '') && !OTHER_BUTTON.test(norm(b.textContent ?? '')))
+    ?? after.find(saysSignIn) ?? after.find(submits) ?? after[0] ?? buttons[0] ?? null;
 }

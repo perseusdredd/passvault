@@ -50,9 +50,13 @@ describe('reducer + diff', () => {
     const next = sanitize({ ...loaded.settings, theme: 'dark' });
     expect(diff(loaded.settings, next)).toEqual({ theme: 'dark' });
   });
-  it('diff carries whole sync on change', () => {
+  it('a changed poll time leaves the rest of sync alone', () => {
+    const s = formReducer(loaded, { type: 'setSync', patch: { pollSeconds: 120 } });
+    expect(diff(loaded.settings, s.settings)).toEqual({ sync: { pollSeconds: 120 } });
+  });
+  it('diff carries only the changed part of sync', () => {
     const s = formReducer(loaded, { type: 'setSync', patch: { enabled: true } });
-    expect(diff(loaded.settings, s.settings)).toEqual({ sync: { enabled: true, pollSeconds: 60 } });
+    expect(diff(loaded.settings, s.settings)).toEqual({ sync: { enabled: true } });
   });
   it('blank serverUrl removed', () => {
     const s = formReducer(loaded, { type: 'setSync', patch: { serverUrl: '  ' } });

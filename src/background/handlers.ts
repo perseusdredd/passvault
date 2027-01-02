@@ -539,9 +539,18 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         if (store.state().state !== 'unlocked') return { ok: false, error: 'locked' };
         const c = await syncCreds();
         if (!c) return { ok: false, error: 'no-server' };
-        const { publicKeyB64 } = await store.ensureAccountKeyPair();
+        let { publicKeyB64 } = await store.ensureAccountKeyPair();
+        const known = (await chrome.storage.local.get(KEY_PUBLISHED))[KEY_PUBLISHED];
+        if (known !== `${c.accountId} ${publicKeyB64}` && (await settingsIo.load()).sync.enabled) {
+          // another device may have uploaded a key already, and nobody may seal to ours before it is stored there.
+          // Twice: the first call can join a sync that had read the vault before the key was made.
+          await sync.now();
+          const r = await sync.now();
+          if (!r.ok && ifChanged) return { ok: false, error: 'network' };
+          ({ publicKeyB64 } = await store.ensureAccountKeyPair());
+        }
         const published = `${c.accountId} ${publicKeyB64}`;
-        if (ifChanged && (await chrome.storage.local.get(KEY_PUBLISHED))[KEY_PUBLISHED] === published) return { ok: true, publicKey: publicKeyB64 };
+        if (ifChanged && known === published) return { ok: true, publicKey: publicKeyB64 };
         try {
           const r = await doFetch(`${c.base}/v1/accounts/${encodeURIComponent(c.accountId)}/pubkey`, {
             method: 'POST',

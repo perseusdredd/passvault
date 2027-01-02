@@ -44,6 +44,8 @@ if (invoke) void invoke('set_hotkey', { accel: localStorage.getItem(HOTKEY_KEY) 
 const host = document.getElementById('app')!;
 const views = [document.createElement('div'), document.createElement('div')] as const;
 views.forEach((v) => host.appendChild(v));
+// behind Settings the vault stays mounted; its window shortcuts, added later than this one, must not act on keys meant for Settings
+window.addEventListener('keydown', (e) => { if (views[0].hidden) e.stopImmediatePropagation(); });
 let popupRoot = mountPopup(views[0]);
 // Settings code loads and mounts on first open, not at startup (task 22).
 let optionsRoot: { unmount(): void } | undefined;

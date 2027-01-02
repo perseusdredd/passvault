@@ -104,9 +104,9 @@ export function diff(prev: Settings, next: Settings): Partial<Settings> {
   }
   const a = prev.sync;
   const b = next.sync;
-  if (a.enabled !== b.enabled || a.serverUrl !== b.serverUrl || a.pollSeconds !== b.pollSeconds) {
-    patch['sync'] = { ...b };
-  }
+  // only what changed: the sync section switches sync on and off behind this form's back
+  const sync = Object.fromEntries((['enabled', 'serverUrl', 'pollSeconds'] as const).filter((k) => a[k] !== b[k]).map((k) => [k, b[k]]));
+  if (Object.keys(sync).length) patch['sync'] = sync;
   return patch as Partial<Settings>;
 }
 

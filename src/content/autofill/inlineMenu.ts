@@ -168,7 +168,8 @@ function pick(i: number, byPointer = false): void {
   const now = performance.now();
   const since = s.seen.get(s.rows[i]!);
   // a page can shrink everything on it (CSS zoom) until the menu is a speck under its own button
-  if (s.list.getBoundingClientRect().width < 200 || devicePixelRatio < s.minScale) return explain(s);
+  if (s.list.getBoundingClientRect().width < 120 || // 220 px unzoomed; sites with zoom .8 are fine
+     devicePixelRatio < s.minScale) return explain(s);
   // strict: the page may also move a frame around this whole document, which only the mouse notices
   const entered = s.strict && byPointer ? (s.enteredAt ??= now) : 0;
   if (since === undefined || placeOf(s.list) !== s.place || now - Math.max(since, s.placedAt, entered) < MIN_SEEN_MS) {

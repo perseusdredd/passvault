@@ -14,6 +14,14 @@ describe('import de-duplication key', () => {
     b.sections = [{ id: 'z', fields: [...base().sections[0]!.fields].reverse().map((f) => ({ ...f, label: f.label.toUpperCase() })) }];
     expect(contentKey(b)).toBe(contentKey(base()));
   });
+  it('an item imported when the 2FA secret was stored twice is the same item', () => {
+    const now = { ...base(), totp: 'GEZDGNBV' };
+    const then = { ...base(), totp: 'GEZDGNBV' };
+    then.sections[0]!.fields.push({ id: 'o', label: 'one-time password', kind: 'otp', value: 'GEZDGNBV' });
+    expect(contentKey(then)).toBe(contentKey(now));
+    then.sections[0]!.fields[2]!.value = 'ANOTHER';
+    expect(contentKey(then)).not.toBe(contentKey(now));
+  });
   it('differs when any value, the type, notes or TOTP differ', () => {
     const k = contentKey(base());
     const pw = base(); pw.sections[0]!.fields[1]!.value = 'other';

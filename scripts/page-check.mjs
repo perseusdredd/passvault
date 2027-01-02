@@ -44,6 +44,8 @@ const PAGES = {
   '/zoomframe': '<iframe id=i src="/card" style="position:fixed;left:0;top:0;width:900px;height:600px;zoom:.12"></iframe>',
   '/popup': `<div id=d>${LOGIN}</div><script>document.addEventListener("pointerdown",(e)=>{if(!d.contains(e.target))d.remove()})</script>`,
   '/eye2': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button onclick="p.type=`text`;return false">eye</button><button type=submit>Sign in</button></form>',
+  '/verify': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password id=p><button>Verify</button><button type=button onclick="window.eye=1">Sign in another way</button></form>',
+  '/zoom8': `<style>html{zoom:.8}</style>${LOGIN}`,
   '/google': '<form onsubmit="window.sent=[this.u.value,this.p.value];return false"><button onclick="window.eye=1;return false">Continue with Google</button><input name=username id=u><input type=password id=p><button>Sign in</button></form>',
   '/dialogshadow': `<dialog id=d><div id=h></div></dialog><script>h.attachShadow({mode:"open"}).innerHTML=\`${LOGIN}\`;d.showModal()</script>`,
   '/passkey': '<form><input name=username id=u autocomplete="username webauthn"><button>Next</button></form>',
@@ -233,6 +235,13 @@ const checks = {
       await p.close();
     }
   },
+  'a site with a zoom of .8 takes the first pick': async (t) => {
+    const p = await open(`${site}/zoom8`);
+    await p.click('#u');
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['ada', 'saved-pw']);
+    await p.close();
+  },
   'a pop-up that closes on an outside click stays open for a pick': async (t) => {
     const p = await open(`${site}/popup`);
     await p.click('#u');
@@ -267,7 +276,7 @@ const checks = {
   },
   'submit after autofill presses the right button': async (t) => {
     await rpc('settings.set', { patch: { autofillSubmit: true } });
-    for (const path of ['eye', 'loose', 'eye2', 'google']) {
+    for (const path of ['eye', 'loose', 'eye2', 'google', 'verify']) {
       const p = await open(`${site}/${path}`);
       await p.click('#u');
       await p.pickRow('#u');

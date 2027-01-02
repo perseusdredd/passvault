@@ -1,5 +1,5 @@
 import { loginField } from '@core/models/login';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cryptoEngine } from '@core/crypto/engine';
 import { MemStorage } from '@core/vault/memStorage';
 import { PassVaultStore } from '@core/vault/store';
@@ -566,6 +566,27 @@ describe('account-to-account sharing handlers', () => {
     expect(
       await dispatch(a.handlers, { __passvault: true, method: 'account.ensureKeypair', payload: {} }, { kind: 'extension' }),
     ).toEqual({ ok: false, error: 'no-server' });
+  });
+
+  it('a new key is stored on the server before it is published', async () => {
+    const srv = fakeServer();
+    const order: string[] = [];
+    let uploaded = '';
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/pubkey')) { order.push('publish'); return srv.fetchFn(url, init); }
+      if (init?.method === 'PUT') { order.push('upload'); uploaded = String(init.body); return new Response('{"version":1}'); }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+    vi.stubGlobal('fetch', fetchFn);
+    const a = await party('A', fetchFn);
+    await a.call('settings.set', { patch: { sync: { enabled: true, serverUrl: 'http://localhost:1', pollSeconds: 60 } } });
+    const r = await a.call('account.ensureKeypair', { ifChanged: true });
+    vi.unstubAllGlobals();
+    expect(r.ok).toBe(true);
+    expect(order[0]).toBe('upload');
+    expect(order.at(-1)).toBe('publish');
+    expect(uploaded).toContain(r.publicKey);
   });
 
   it('share to account -> inbox -> accept adds the item and deletes the record', async () => {

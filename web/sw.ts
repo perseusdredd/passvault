@@ -15,6 +15,7 @@ self.addEventListener('install', (e) => {
 // a new version waits until the page says so (its update bar), so a running session is never swapped under it
 self.addEventListener('message', (e) => {
   if (isSkipWaiting(e.data)) void self.skipWaiting();
+  if (e.data === 'pv:store?') e.ports[0]?.postMessage('idb'); // this build's page reads IndexedDB (desktop/webStore.ts)
 });
 
 self.addEventListener('activate', (e) => {

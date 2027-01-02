@@ -745,14 +745,17 @@ describe('account keypair binding (H-A2)', () => {
     expect(await b.getAccountPublicKey()).toBe(await a.getAccountPublicKey());
   });
 
-  it('two devices that each made a keypair settle on the same one', async () => {
-    const { a, b } = await setup();
-    await b.ensureAccountKeyPair();
-    const [fromA, fromB] = [await exportOrFail(a), await exportOrFail(b)];
-    await a.importBlob(fromB);
-    await b.importBlob(fromA);
-    expect(await a.getAccountPublicKey()).toBe(await b.getAccountPublicKey());
-    expect(await a.getAccountPrivateKeyPkcs8B64()).toBe(await b.getAccountPrivateKeyPkcs8B64());
+  it('two devices that each made a keypair settle on the one that was uploaded first', async () => {
+    for (let n = 0; n < 4; n++) { // the keys are random: whichever sorts first must not matter
+      const { a, b } = await setup();
+      await b.ensureAccountKeyPair();
+      const first = await a.getAccountPublicKey();
+      await b.importBlob(await exportOrFail(a));
+      await a.importBlob(await exportOrFail(b));
+      expect(await a.getAccountPublicKey()).toBe(first);
+      expect(await b.getAccountPublicKey()).toBe(first);
+      expect(await a.getAccountPrivateKeyPkcs8B64()).toBe(await b.getAccountPrivateKeyPkcs8B64());
+    }
   });
 
   it('importBlob rejects a keypair whose public key does not match the private key', async () => {

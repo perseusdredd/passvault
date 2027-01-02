@@ -1382,9 +1382,9 @@ export class PassVaultStore implements VaultStore {
       }
       d.blob.items = d.blob.items.filter((i) => !gone.has(i.id));
       d.blob.tombstones = [...tombs.values()];
-      // adopt the account share keypair from a remote that has one when we have none
-      // two devices that made one each at the same moment settle on the same one
-      if (remote.accountPrivateKey && remote.accountPublicKey && (!blob.accountPublicKey || remote.accountPublicKey < blob.accountPublicKey)) {
+      // the account's share keypair is the one that reached the server first: shares may already be sealed to it,
+      // and every upload has merged the server's copy before, so all devices end with the same one
+      if (remote.accountPrivateKey && remote.accountPublicKey && remote.accountPublicKey !== blob.accountPublicKey) {
         let adopt = false;
         try {
           // H-A2: the plaintext public key must be the public half of the sealed private key

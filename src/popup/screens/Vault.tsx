@@ -260,7 +260,7 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
     else void copyPassword(it);
   }, [openItem, copyTotp, copyUser, copyPassword]);
   const [queued, setQueued] = useState<string | null>(null);
-  useEffect(() => { setQueued(null); }, [query]);
+  useEffect(() => { setQueued(null); setSel(-1); }, [query]); // a row chosen in the previous search is not meant any more
   useEffect(() => {
     if (!queued || stale) return;
     setQueued(null);
