@@ -347,15 +347,20 @@ function hostOf(url: string): string {
   try { return new URL(url).hostname; } catch { return url; }
 }
 
+/** Bitwarden and Proton put all addresses of a login in one cell, comma separated. A comma inside a path stays. */
+const splitUrls = (cell: string): string[] => cell.split(/\s*,\s*(?=[a-z][a-z0-9+.-]*:\/\/)/i)
+  .flatMap((u) => (/^([a-z][a-z0-9+.-]*:\/\/)?[^/?#]+$/i.test(u) ? u.split(',') : [u])).map((u) => u.trim()).filter(Boolean);
+
 function loginFromCols(
   vaultId: string,
   o: { title: string; url: string; username: string; password: string; notes: string; totp: string; tags?: string[] },
 ): VaultItem {
   const isNote = o.url === 'http://sn';
+  const urls = splitUrls(o.url);
   const hasCreds = o.username !== '' || o.password !== '' || o.totp !== '';
   const type: ItemType = !hasCreds && (isNote || !o.url) ? 'secureNote' : 'login';
-  return mkItem(vaultId, type, o.title || hostOf(o.url), {
-    uris: isNote ? [] : [o.url],
+  return mkItem(vaultId, type, o.title || hostOf(urls[0] ?? ''), {
+    uris: isNote ? [] : urls,
     sections: type === 'login' ? [loginSection(o.username, o.password, o.totp)] : [],
     notes: o.notes,
     totp: o.totp,
@@ -441,7 +446,7 @@ export interface GenericMapping {
 }
 
 /** Bookkeeping columns with nothing a person would miss. */
-const CSV_NOISE = new Set(['', 'type', 'favorite', 'fav', 'reprompt', 'icon', 'guid', 'created', 'modified', 'last modified', 'createtime', 'modifytime', 'matchurl']);
+export const CSV_NOISE = new Set(['', 'type', 'favorite', 'fav', 'archived', 'reprompt', 'icon', 'guid', 'created', 'modified', 'last modified', 'createtime', 'modifytime', 'matchurl']);
 
 /**
  * First row is treated as a header (column names are matched case-insensitively).
@@ -461,9 +466,11 @@ export function importGenericCsv(text: string, mapping: GenericMapping, defaultV
   const mapped = new Set(Object.values(ix));
   const rest = t.header.map((h, i) => [h, i] as const).filter(([h, i]) => !mapped.has(i) && !CSV_NOISE.has(h));
   const at = (r: string[], i: number): string => (i < 0 ? '' : (r[i] ?? ''));
+  // Proton has both columns and leaves "username" empty for logins that sign in by email
+  const email = rest.find(([h]) => h === 'email' || h === 'e-posta')?.[1] ?? -1;
   return t.rows.map((r) => loginFromCols(defaultVaultId, {
-    title: at(r, ix.title), url: at(r, ix.url), username: at(r, ix.username),
+    title: at(r, ix.title), url: at(r, ix.url), username: at(r, ix.username) || at(r, email),
     password: at(r, ix.password), totp: at(r, ix.totp), tags: splitTags(at(r, ix.tags)),
-    notes: [at(r, ix.notes), ...rest.filter(([, i]) => at(r, i).trim()).map(([h, i]) => `${h}: ${at(r, i)}`)].filter(Boolean).join('\n'),
+    notes: [at(r, ix.notes), ...rest.filter(([, i]) => at(r, i).trim() && !(i === email && !at(r, ix.username))).map(([h, i]) => `${h}: ${at(r, i)}`)].filter(Boolean).join('\n'),
   }));
 }

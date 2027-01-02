@@ -1,4 +1,5 @@
 import { parse } from './csv';
+import { CSV_NOISE } from './importers';
 
 export type DetectedFormat = '1pux' | 'bitwarden' | 'lastpass' | 'chrome' | 'keepass' | 'apple' | 'firefox' | 'generic' | 'passvault';
 
@@ -26,14 +27,15 @@ export function detectFormat(input: string | object): DetectedFormat {
   }
   const header = (parse(text)[0] ?? []).map((h) => h.trim().toLowerCase());
   const has = (...n: string[]): boolean => n.every((x) => header.includes(x));
-  if (has('url', 'username', 'password', 'extra', 'name', 'grouping')) return 'lastpass';
+  // A format's own importer is used only when it reads every column; anything more goes to the generic one, which keeps it in the notes.
+  const only = (...n: string[]): boolean => header.every((h) => n.includes(h) || CSV_NOISE.has(h));
+  if (has('url', 'username', 'password', 'extra', 'name', 'grouping') && only('url', 'username', 'password', 'extra', 'name', 'grouping', 'totp')) return 'lastpass';
   // Apple Passwords / iCloud Keychain: Title,URL,Username,Password,Notes,OTPAuth (before keepass, same first columns)
-  if (has('title', 'url', 'username', 'password', 'otpauth')) return 'apple';
-  // Dashlane shares KeePass's columns but adds username2/username3 and its own TOTP column: read by the generic importer
-  if (has('title', 'username', 'password', 'url') && !has('username2')) return 'keepass';
+  if (has('title', 'url', 'username', 'password', 'otpauth') && only('title', 'url', 'username', 'password', 'otpauth', 'notes', 'tags')) return 'apple';
+  if (has('title', 'username', 'password', 'url') && only('title', 'username', 'password', 'url', 'notes', 'group', 'totp')) return 'keepass';
   // Firefox: url,username,password,httpRealm,formActionOrigin,guid,timeCreated,...
   if (has('url', 'username', 'password', 'httprealm')) return 'firefox';
-  // Chrome/Edge/Brave write only these (+ note). More columns (Proton Pass, NordPass) go to the generic importer, which keeps them.
-  if (has('name', 'url', 'username', 'password') && header.every((h) => ['name', 'url', 'username', 'password', 'note', 'notes', ''].includes(h))) return 'chrome';
+  // Chrome/Edge/Brave
+  if (has('name', 'url', 'username', 'password') && only('name', 'url', 'username', 'password', 'note', 'notes')) return 'chrome';
   return 'generic';
 }

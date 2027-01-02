@@ -80,6 +80,8 @@ function defaults(secret: string): OtpParams {
   };
 }
 
+/** Counter-based: every code works once. */
+export const isHotp = (secret: string): boolean => /^otpauth:\/\/hotp\//i.test(secret.trim());
 
 export function parseOtpauth(uri: string): OtpParams {
   const trimmed = uri.trim();
@@ -113,7 +115,8 @@ export function parseOtpauth(uri: string): OtpParams {
   // Only Steam itself: "SteamGrid" or an account called steamfan are ordinary 6-digit codes, and so is anything that asks for 6-8 digits.
   const digitsRaw = q.has('digits') ? Number(q.get('digits')) : undefined;
   const steam = q.get('encoder')?.toLowerCase() === 'steam'
-    || ((issuer ?? label).trim().toLowerCase() === 'steam' && ![6, 7, 8].includes(digitsRaw ?? 5));
+    || ((issuer ?? label).trim().toLowerCase() === 'steam' && ![6, 7, 8].includes(digitsRaw ?? 5))
+    || (digitsRaw === 5 && /steam/i.test(`${issuer ?? ''} ${label}`)); // "Steam Guard": nobody else uses 5
   const digits = digitsRaw ?? (steam ? 5 : 6);
   if (!steam && ![6, 7, 8].includes(digits)) throw new Error('Unsupported digits');
   const period = q.has('period') ? Number(q.get('period')) : 30;

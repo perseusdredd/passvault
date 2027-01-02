@@ -302,6 +302,14 @@ describe('background handlers via dispatch', () => {
     expect(await call('totp.next', { id })).toEqual({ code: '287082' });
     expect(await call('totp.next', { id })).toEqual({ code: '359152' });
     expect(await call('totp.now', { id })).toMatchObject({ code: '359152' });
+    // used codes leave no versions behind (they would push old passwords out), and an old version does not bring used codes back
+    expect(await ctx.store.listHistory(id)).toEqual([]);
+    const cur = (await ctx.store.getItem(id))!;
+    await call('items.save', { item: { ...cur, title: 'renamed' } });
+    await call('totp.next', { id });
+    await ctx.store.restoreVersion(id, 0);
+    const back = (await ctx.store.getItem(id))!;
+    expect([back.title, back.sections[0]!.fields[0]!.value]).toEqual([cur.title, uri.replace('counter=0', 'counter=3')]);
   });
 
   describe('import de-duplication', () => {

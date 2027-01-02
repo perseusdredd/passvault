@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 // Service worker of the web app: the vault (in localStorage) opens offline. Built by web/vite.config.ts,
 // which replaces the manifest placeholder with this build's files. No imports at runtime: one plain script.
-import { isSkipWaiting, swAction, swCacheKey } from '../src/lib/swRules';
+import { isSkipWaiting, serverDown, swAction, swCacheKey } from '../src/lib/swRules';
 
 declare const self: ServiceWorkerGlobalScope;
 const SCOPE = '/app/';
@@ -34,10 +34,9 @@ self.addEventListener('fetch', (e) => {
   }
   const key = swCacheKey(url, e.request.mode === 'navigate', SCOPE);
   e.respondWith(fetch(e.request).then((res) => {
-    // server down behind its proxy (502, 404...): the cached app still opens the vault
-    if (!res.ok) return caches.match(key).then((hit) => hit ?? res);
+    if (serverDown(res)) return caches.match(key).then((hit) => hit ?? res);
     // the page itself stays the one installed with this build's scripts: a newer page would ask for scripts that are not cached
-    if (key !== SCOPE) { const copy = res.clone(); void caches.open(CACHE).then((c) => c.put(key, copy)); }
+    if (key !== SCOPE && res.ok && !res.redirected) { const copy = res.clone(); void caches.open(CACHE).then((c) => c.put(key, copy)); }
     return res;
   }).catch(async () => (await caches.match(key)) ?? Response.error()));
 });

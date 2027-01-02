@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSkipWaiting, SKIP_WAITING, swAction, swCacheKey } from './swRules';
+import { isSkipWaiting, serverDown, SKIP_WAITING, swAction, swCacheKey } from './swRules';
 
 const O = 'https://vault.numanbayram.com';
 const u = (p: string, origin = O) => new URL(p, origin);
@@ -17,6 +17,11 @@ describe('service worker rules', () => {
     expect(swAction('GET', u('/app/assets/index-AbC123.js'), O)).toBe('cache-first');
     expect(swAction('GET', u('/app/'), O)).toBe('network-first');
     expect(swAction('GET', u('/app/icon-192.png'), O)).toBe('network-first');
+  });
+  it('opens the cached app when the server is down, but follows a login proxy\'s redirect', () => {
+    expect(serverDown({ ok: false, type: 'basic' })).toBe(true);
+    expect(serverDown({ ok: false, type: 'opaqueredirect' })).toBe(false);
+    expect(serverDown({ ok: true, type: 'basic' })).toBe(false);
   });
   it('maps every navigation to the one index page', () => {
     expect(swCacheKey(u('/app/'), true)).toBe('/app/');

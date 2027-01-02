@@ -5,7 +5,7 @@ import { profileValues, PROFILE_TYPES } from '@core/vault/profile';
 import { uriMatchesOrigin, b64DecodedLength, baseDomain, itemOtp, siteNeverFill } from '@core/vault/store';
 import type { Settings } from '@core/models/settings';
 import { totpNow } from '@core/rs';
-import { parseOtpauth } from '@core/totp';
+import { isHotp, parseOtpauth } from '@core/totp';
 import { foldSearch, parseTags } from '@core/models/tag';
 import { generate } from '@core/generator';
 import type { VaultItem, PasskeyRecord } from '@core/models/item';
@@ -38,9 +38,6 @@ const MAX_MIME_LEN = 255;
 const MAX_INBOX_RECORDS = 200;
 const MAX_INBOX_BYTES = 8 * 1024 * 1024;
 /** device-bound quick-unlock record (chrome.storage.local, never synced, never logged) */
-/** Counter-based one-time password (RFC 4226). */
-const isHotp = (secret: string): boolean => /^otpauth:\/\/hotp\//i.test(secret.trim());
-
 const QUICK_KEY = 'pv:quick';
 const B64_RE =/^[A-Za-z0-9+/]*={0,2}$/;
 type ShareData = NonNullable<ReturnType<typeof parseSharePayload>>['data'];
@@ -862,7 +859,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         code = totpNow(next).code;
         const sections = item.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.value === secret ? { ...f, value: next } : f)) }));
         return { ...item, sections, ...(item.totp === secret ? { totp: next } : {}) };
-      });
+      }, { noHistory: true });
       if (code !== null) sync.schedule();
       return { code };
     },

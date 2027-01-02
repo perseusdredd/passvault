@@ -91,7 +91,8 @@ pub fn parse(uri: &str) -> Result<Params, String> {
     };
     // Only Steam itself, and never when 6-8 digits are asked for (see parseOtpauth in index.ts).
     let steam = q("encoder").is_some_and(|e| e.eq_ignore_ascii_case("steam"))
-        || (issuer.as_deref().unwrap_or(&label).trim().eq_ignore_ascii_case("steam") && ![6, 7, 8].contains(&digits_raw.unwrap_or(5)));
+        || (issuer.as_deref().unwrap_or(&label).trim().eq_ignore_ascii_case("steam") && ![6, 7, 8].contains(&digits_raw.unwrap_or(5)))
+        || (digits_raw == Some(5) && format!("{} {label}", issuer.as_deref().unwrap_or("")).to_lowercase().contains("steam"));
     let digits = digits_raw.unwrap_or(if steam { 5 } else { 6 });
     if !steam && ![6, 7, 8].contains(&digits) { return Err("Unsupported digits".into()); }
     let period: u64 = match q("period") {

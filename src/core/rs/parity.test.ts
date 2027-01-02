@@ -16,6 +16,7 @@ describe('rust core TOTP parity', () => {
     `otpauth://totp/Steam:me?secret=${S}&issuer=Steam&digits=6`,
     `otpauth://totp/SteamGrid:steamfan?secret=${S}&issuer=SteamGrid`,
     `otpauth://totp/x?secret=${S}&encoder=steam`,
+    `otpauth://totp/Steam%20Guard:me?secret=${S}&digits=5`,
     `steam://${S}`,
     `otpauth://totp/a%20b?secret=${S.toLowerCase()}`,
   ];

@@ -231,6 +231,14 @@ describe('secrets the importers used to drop', () => {
     expect([kp.title, f(kp, 'username'), f(kp, 'password'), kp.notes]).toEqual(['Site', 'u', 'p', 'c']);
     const dash = one('username,username2,username3,title,password,note,url,category,otpUrl\nu,u2,,Site,p,c,https://a.com,Work,otpauth://totp/x?secret=ABC');
     expect([dash.notes, dash.totp]).toEqual(['c\nusername2: u2', 'otpauth://totp/x?secret=ABC']);
+    const extra = one('title,url,username,password,notes,tags,recovery codes,pin\nBank,https://bank.com,u,p,n,Work,AAAA-BBBB,1234');
+    expect([extra.notes, extra.tags]).toEqual(['n\nrecovery codes: AAAA-BBBB\npin: 1234', ['Work']]);
+    const proton = 'type,name,url,email,username,password,note,totp,createTime,modifyTime,vault\n';
+    const byMail = one(`${proton}login,GitHub,"https://github.com, https://gist.github.com/a,b",me@x.com,,pw,n,,1,1,Personal`);
+    expect([f(byMail, 'username'), byMail.notes]).toEqual(['me@x.com', 'n\nvault: Personal']);
+    expect(byMail.uris.map((u) => u.href)).toEqual(['https://github.com', 'https://gist.github.com/a,b']);
+    const both = one(`${proton}login,GitHub,"a.com,b.com",me@x.com,me,pw,,,1,1,`);
+    expect([f(both, 'username'), both.notes, both.uris.length]).toEqual(['me', 'email: me@x.com', 2]);
     expect(parseImport('foo,bar\n1,2', 'x.csv')).toEqual({ ok: false, error: 'csvColumns' });
   });
 

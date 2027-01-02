@@ -5,6 +5,7 @@
  */
 import { loginField } from '@core/models/login';
 import { foldSearch } from '@core/models/tag';
+import { isHotp, parseOtpauth } from '@core/totp';
 import { cryptoEngine } from '@core/crypto/engine';
 import type { B64, KdfParams, RawKey, Sealed } from '@core/crypto/types';
 import type { ItemMeta, Uri, Vault, VaultItem } from '@core/models/item';
@@ -111,7 +112,25 @@ function mergeCopies(win: VaultItem, lose: VaultItem, base: VaultItem | null): V
   const ids = new Set((win.attachments ?? []).map((a) => a.id));
   const files = [...(win.attachments ?? []), ...(lose.attachments ?? []).filter((a) => !ids.has(a.id))];
   if (files.length) out.attachments = files;
-  return out;
+  return keepCounters(out, lose);
+}
+
+/** A counter-based 2FA code works once: for the same secret, the item never goes back behind `other`'s counter. */
+function keepCounters(item: VaultItem, other: VaultItem): VaultItem {
+  const cur = itemOtp(other);
+  if (!cur || !isHotp(cur)) return item;
+  const ahead = (v: string): string => {
+    if (!isHotp(v)) return v;
+    try {
+      const [a, b] = [parseOtpauth(v), parseOtpauth(cur)];
+      return a.secret === b.secret && b.counter > a.counter ? cur : v;
+    } catch { return v; }
+  };
+  return {
+    ...item,
+    ...(item.totp ? { totp: ahead(item.totp) } : {}),
+    sections: item.sections.map((s) => ({ ...s, fields: s.fields.map((f) => ({ ...f, value: ahead(f.value) })) })),
+  };
 }
 
 const jsonBytes =(v: unknown): Uint8Array => enc.encode(JSON.stringify(v));
@@ -908,8 +927,9 @@ export class PassVaultStore implements VaultStore {
   /**
    * Change one item from its current state, with no other save or sync merge in between. `fn` returns the new
    * item (files included), or null for no change. Resolves false when there was no such item or no change.
+   * `noHistory`: for changes nobody would go back to; they must not push older passwords out of the history.
    */
-  updateItem(id: string, fn: (cur: VaultItem) => VaultItem | null): Promise<boolean> {
+  updateItem(id: string, fn: (cur: VaultItem) => VaultItem | null, opts: { noHistory?: boolean } = {}): Promise<boolean> {
     return this.exclusive(async () => {
       const g = this.gen;
       const cur = await this.getItem(id);
@@ -917,7 +937,7 @@ export class PassVaultStore implements VaultStore {
       const next = cur && fn(cur);
       if (!next) return false;
       const d = this.draft();
-      await this.writeItem(d, { ...next, id }, { files: true });
+      await this.writeItem(d, { ...next, id }, { files: true, noHistory: opts.noHistory });
       await this.commit(d, g);
       return true;
     });
@@ -959,7 +979,7 @@ export class PassVaultStore implements VaultStore {
   }
 
   /** Seal an item into the draft; callers hold the exclusive() mutex and commit. `files`: take item.attachments instead of the stored ones. */
-  private async writeItem(d: Draft, item: VaultItem, opts: { dropHistory?: boolean; files?: boolean } = {}): Promise<string> {
+  private async writeItem(d: Draft, item: VaultItem, opts: { dropHistory?: boolean; noHistory?: boolean | undefined; files?: boolean } = {}): Promise<string> {
       this.requireUnlocked();
       const { blob } = d;
       const g = this.gen;
@@ -981,7 +1001,7 @@ export class PassVaultStore implements VaultStore {
         : await cryptoEngine.generateItemKey();
 
       let history = opts.dropHistory ? [] : prior?.history ?? item.history ?? [];
-      if (prior && !opts.dropHistory) history = [...history, await this.snapshot(itemKey, prior)].slice(-this.maxHistory);
+      if (prior && !opts.dropHistory && !opts.noHistory) history = [...history, await this.snapshot(itemKey, prior)].slice(-this.maxHistory);
 
       const { lineage: _l, attachments, ...content } = item;
       const next: VaultItem = {
@@ -1047,7 +1067,7 @@ export class PassVaultStore implements VaultStore {
       // writeItem seals the pre-restore state as a new history entry and keeps history and files.
       // Where the item lives (list, archive, trash, favorites) is not content: an old version must not move it to the trash.
       const d = this.draft();
-      await this.writeItem(d, { ...snap, id: sid, vaultId: cur.vaultId, trashed: cur.trashed, archived: cur.archived, favorite: cur.favorite });
+      await this.writeItem(d, { ...keepCounters(snap, cur), id: sid, vaultId: cur.vaultId, trashed: cur.trashed, archived: cur.archived, favorite: cur.favorite });
       await this.commit(d, g);
     });
   }
