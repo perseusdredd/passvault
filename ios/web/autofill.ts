@@ -1,3 +1,4 @@
+import { loginField } from '@core/models/login';
 import { base32Decode, parseOtpauth } from '@core/totp';
 import { baseDomain, itemSubtitle, siteNeverFill } from '@core/vault/store';
 import type { PassVaultStore } from '@core/vault/store';
@@ -56,7 +57,7 @@ export function toEntry(it: VaultItem, neverFill: readonly string[]): AutofillEn
   }
   if (it.type !== 'login') return null;
   const fields = it.sections.flatMap((s) => s.fields);
-  const password = (fields.find((f) => f.id === 'password') ?? fields.find((f) => f.kind === 'password'))?.value;
+  const password = loginField(it, 'password')?.value;
   const code = otp(it.totp?.trim() ? it.totp : fields.find((f) => f.kind === 'otp' && f.value.trim())?.value);
   if (!password && !code) return null;
   return {

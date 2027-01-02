@@ -3,6 +3,7 @@
  *   accountKey (password + secret key) -> vaultKey (per vault) -> itemKey (per item).
  * Decrypted state (keys + item index) lives only between unlock() and lock().
  */
+import { loginField } from '@core/models/login';
 import { foldSearch } from '@core/models/tag';
 import { cryptoEngine } from '@core/crypto/engine';
 import type { B64, KdfParams, RawKey, Sealed } from '@core/crypto/types';
@@ -148,18 +149,11 @@ export function itemOtp(it: Pick<VaultItem, 'totp' | 'sections'>): string | unde
   return it.totp?.trim() ? it.totp : it.sections.flatMap((s) => s.fields).find((f) => f.kind === 'otp' && f.value.trim() !== '')?.value;
 }
 
-const USERNAME_LABELS = new Set(['username', 'user name', 'login', 'email', 'e-mail', 'e-posta', 'kullanıcı adı']);
-
 /** List subtitle of an item (kept in the encrypted meta next to the title). */
 export function itemSubtitle(it: Pick<VaultItem, 'type' | 'sections'>): string {
   const fields = it.sections.flatMap((s) => s.fields);
   const text = (v: string | undefined) => (v ?? '').trim().slice(0, 120);
-  if (it.type === 'login') {
-    const f = fields.find((x) => x.id === 'username')
-      ?? fields.find((x) => USERNAME_LABELS.has(x.label.trim().toLowerCase()))
-      ?? fields.find((x) => x.kind === 'email');
-    return f && !f.concealed && f.kind !== 'password' ? text(f.value) : '';
-  }
+  if (it.type === 'login') return text(loginField(it, 'username')?.value);
   if (it.type === 'creditCard') {
     const n = fields.find((x) => x.id === 'number' || /^(card )?number$/i.test(x.label.trim()));
     const digits = (n?.value ?? '').replace(/\D/g, '');
@@ -212,6 +206,7 @@ function schemePortOk(u: URL, o: URL): boolean {
   return effPort(u) === effPort(o);
 }
 
+/** `origin`: the page's address; the startsWith and exact modes look at its path, the others only at its origin. */
 export function uriMatchesOrigin(uri: Uri, origin: string): boolean {
   if (uri.match === 'never') return false;
   const o = parseUrl(origin);
@@ -234,7 +229,9 @@ export function uriMatchesOrigin(uri: Uri, origin: string): boolean {
     }
     case 'exact': {
       const u = parseUrl(uri.href);
-      return !!u && trimSlash(u.href) === trimSlash(o.href);
+      const at = (x: URL) => x.origin + trimSlash(x.pathname);
+      // a query counts only when the saved address has one; login pages add their own (?next=...)
+      return !!u && at(u) === at(o) && (!u.search || u.search === o.search);
     }
     case 'regex': {
       if (uri.href.length > 500 || regexLooksUnsafe(uri.href)) return false;

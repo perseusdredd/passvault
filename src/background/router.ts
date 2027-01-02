@@ -34,6 +34,7 @@ export const CONTENT_ALLOWED: ReadonlySet<string> = new Set<RpcMethod>([
   'fill.profile',
   'passkey.create',
   'passkey.get',
+  'passkey.cancel',
   'generator.password',
 ]);
 
@@ -62,7 +63,9 @@ export function classifySender(
   try {
     const origin = new URL(sender.url).origin;
     if (!origin || origin === 'null') return null;
-    const ctx: SenderContext = { kind: 'content', origin };
+    // a sandboxed document keeps the site's address but not its origin: it must not get the site's logins
+    if (typeof sender.origin === 'string' && sender.origin !== origin) return null;
+    const ctx: SenderContext = { kind: 'content', origin, url: sender.url };
     if (sender.tab.id !== undefined) ctx.tabId = sender.tab.id;
     if (sender.frameId !== undefined) ctx.frameId = sender.frameId;
     return ctx;

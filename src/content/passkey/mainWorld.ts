@@ -22,7 +22,7 @@ function serDescriptors(list: Descriptor[] | undefined): PkCredentialDescriptorJ
   return list?.map((d) => ({ type: d.type, id: bufToB64(d.id), transports: d.transports }));
 }
 
-export function serializeCreation(pk: PublicKeyCredentialCreationOptions): CreationOptionsJSON {
+export function serializeCreation(pk: PublicKeyCredentialCreationOptions, mediation?: string): CreationOptionsJSON {
   return {
     rp: { id: pk.rp.id, name: pk.rp.name },
     user: { id: bufToB64(pk.user.id), name: pk.user.name, displayName: pk.user.displayName },
@@ -32,6 +32,7 @@ export function serializeCreation(pk: PublicKeyCredentialCreationOptions): Creat
     authenticatorSelection: pk.authenticatorSelection as Record<string, unknown> | undefined,
     attestation: pk.attestation,
     timeout: pk.timeout,
+    mediation,
   };
 }
 
@@ -63,7 +64,11 @@ function relay(kind: 'create' | 'get', options: CreationOptionsJSON | RequestOpt
       signal?.removeEventListener('abort', onAbort);
       fn();
     };
-    const onAbort = (): void => done(() => reject(new DOMException('The operation was aborted.', 'AbortError')));
+    const onAbort = (): void => done(() => {
+      window.postMessage({ source: MSG_SOURCE_MAIN, dir: 'cancel', nonce }, window.location.origin);
+      // what a native call rejects with: the page's own reason when it gave one
+      reject(signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+    });
     const onMsg = (ev: MessageEvent): void => {
       if (ev.source !== window || !isReply(ev.data) || ev.data.nonce !== nonce) return;
       const r = ev.data;
@@ -75,7 +80,7 @@ function relay(kind: 'create' | 'get', options: CreationOptionsJSON | RequestOpt
     const timer = setTimeout(() => { if (!acked) done(() => resolve({ kind: 'fallback' })); }, ACK_TIMEOUT_MS);
     // Opaque origin (sandboxed frame): postMessage to 'null' throws; let the native authenticator run.
     if (window.location.origin === 'null') { done(() => resolve({ kind: 'fallback' })); return; }
-    if (signal?.aborted) { onAbort(); return; }
+    if (signal?.aborted) { done(() => reject(signal.reason)); return; }
     signal?.addEventListener('abort', onAbort);
     window.addEventListener('message', onMsg);
     window.postMessage({ source: MSG_SOURCE_MAIN, dir: 'req', nonce, kind, options }, window.location.origin);
@@ -139,6 +144,12 @@ function errorName(message: string): string {
   return m?.[1] ?? 'NotAllowedError';
 }
 
+/** An embedding page can forbid passkeys in a frame; the browser's own call then gives the right error. */
+function allowed(feature: string): boolean {
+  const fp = (document as unknown as { featurePolicy?: { allowsFeature(f: string): boolean; features(): string[] } }).featurePolicy;
+  return !fp || !fp.features().includes(feature) || fp.allowsFeature(feature);
+}
+
 /** Install the overrides. Idempotent. */
 export function installMainWorld(): void {
   if (!navigator.credentials || typeof PublicKeyCredential === 'undefined') return;
@@ -146,7 +157,6 @@ export function installMainWorld(): void {
   if (installedWrappers.has(creds.create) || installedWrappers.has(creds.get)) return;
   const origCreate = creds.create.bind(creds);
   const origGet = creds.get.bind(creds);
-  const origCond = PublicKeyCredential.isConditionalMediationAvailable?.bind(PublicKeyCredential);
   const origUvpaa = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.bind(PublicKeyCredential);
 
   const define = (target: object, name: string, value: unknown): void => {
@@ -157,15 +167,15 @@ export function installMainWorld(): void {
 
   const create = async function create(options?: CredentialCreationOptions): Promise<Credential | null> {
     const pk = options?.publicKey;
-    if (!pk) return origCreate(options);
+    if (!pk || !allowed('publickey-credentials-create')) return origCreate(options);
     try {
-      const out = await relay('create', serializeCreation(pk), options.signal);
+      const out = await relay('create', serializeCreation(pk, (options as { mediation?: string }).mediation), options.signal);
       if (out.kind === 'fallback') return origCreate(options);
       if (out.kind === 'error') throw new DOMException(out.message, errorName(out.message));
       if (out.reply.kind !== 'create') return origCreate(options);
       return rebuildRegistration(out.reply.result);
     } catch (e) {
-      if (e instanceof DOMException) throw e;
+      if (e instanceof DOMException || options.signal?.aborted) throw e;
       return origCreate(options);
     }
   };
@@ -174,7 +184,7 @@ export function installMainWorld(): void {
 
   const get = async function get(options?: CredentialRequestOptions): Promise<Credential | null> {
     const pk = options?.publicKey;
-    if (!pk) return origGet(options);
+    if (!pk || !allowed('publickey-credentials-get')) return origGet(options);
     try {
       const out = await relay('get', serializeRequest(pk, options.mediation), options.signal);
       if (out.kind === 'fallback') return origGet(options);
@@ -182,17 +192,13 @@ export function installMainWorld(): void {
       if (out.reply.kind !== 'get') return origGet(options);
       return rebuildAssertion(out.reply.result);
     } catch (e) {
-      if (e instanceof DOMException) throw e;
+      if (e instanceof DOMException || options.signal?.aborted) throw e;
       return origGet(options);
     }
   };
   installedWrappers.add(get);
   define(creds, 'get', get);
 
-  define(PublicKeyCredential, 'isConditionalMediationAvailable', async (): Promise<boolean> => {
-    try { if (origCond && (await origCond())) return true; } catch { /* ignore */ }
-    return true;
-  });
   define(PublicKeyCredential, 'isUserVerifyingPlatformAuthenticatorAvailable', async (): Promise<boolean> => {
     try { if (origUvpaa && (await origUvpaa())) return true; } catch { /* ignore */ }
     return true;

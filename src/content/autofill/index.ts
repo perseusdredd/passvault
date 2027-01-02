@@ -4,15 +4,15 @@
  */
 import { rpc } from '@/lib/rpc';
 import {
-  classifyField, collectProfileFields, findForms, isVisible, wantsLoginSuggestions, PROFILE_ROLES,
+  classifyField, collectInputs, collectProfileFields, findForms, isVisible, wantsLoginSuggestions, PROFILE_ROLES,
   type DetectedForm, type FieldRole, type FillableEl,
 } from './detect';
 import { fillField, fillForm, fillSelect } from './fill';
-import { hideInlineMenu, showInlineMenu } from './inlineMenu';
+import { hideInlineMenu, isMenuOpen, showInlineMenu } from './inlineMenu';
 import { hideSavePrompt, showSavePrompt } from './savePrompt';
-import { deepActiveElement, loginMenuItems, parseFillMessage, planTriggeredFill, profileMenuItems, type FillVia } from './trigger';
+import { deepActiveElement, loginMenuItems, typedPassword, parseFillMessage, planTriggeredFill, profileMenuItems, type FillVia } from './trigger';
 
-/** Field ids on login items; the background owns the real mapping, adjust if it differs. */
+/** What to ask the background for; it finds the matching field of the item. */
 const FIELD_USERNAME = 'username';
 const FIELD_PASSWORD = 'password';
 
@@ -22,6 +22,9 @@ export class AutofillController {
   /** Last right-clicked element, so the context-menu fill targets that field. */
   private contextTarget: EventTarget | null = null;
   private readonly doc: Document;
+  /** our own fill moves the focus: that must not open the menu again */
+  private filling = false;
+  private readonly hookedRoots = new WeakSet<ShadowRoot>();
 
   constructor(deps: { doc?: Document } = {}) {
     this.doc = deps.doc ?? document;
@@ -31,6 +34,7 @@ export class AutofillController {
     this.scan();
     void this.checkPending(); // a form post may have navigated here; the staged login is held in the background
     this.doc.addEventListener('focusin', this.onFocus, true);
+    this.doc.addEventListener('click', this.onClick, true);
     this.doc.addEventListener('submit', this.onSubmit, true);
     this.doc.addEventListener('contextmenu', this.onContextMenu, true);
     if (typeof chrome !== 'undefined') chrome.runtime?.onMessage?.addListener(this.onMessage);
@@ -45,6 +49,7 @@ export class AutofillController {
 
   stop(): void {
     this.doc.removeEventListener('focusin', this.onFocus, true);
+    this.doc.removeEventListener('click', this.onClick, true);
     this.doc.removeEventListener('submit', this.onSubmit, true);
     this.doc.removeEventListener('contextmenu', this.onContextMenu, true);
     if (typeof chrome !== 'undefined') chrome.runtime?.onMessage?.removeListener(this.onMessage);
@@ -63,9 +68,19 @@ export class AutofillController {
       [f.username, f.email, f.password, f.otp, ...f.newPassword].includes(el));
   }
 
-  private onFocus = (e: FocusEvent): void => {
+  /** A click on the field that already has the focus: bring the closed menu back. */
+  private onClick = (e: MouseEvent): void => {
+    if (!isMenuOpen() && e.composedPath()[0] === deepActiveElement(this.doc)) this.onFocus(e);
+  };
+
+  private onFocus = (e: Event): void => {
     const el = e.composedPath()[0] ?? e.target;
-    if (!(el instanceof HTMLInputElement) || !e.isTrusted) return;
+    if (this.filling || !(el instanceof HTMLInputElement) || !e.isTrusted) return;
+    const root = el.getRootNode();
+    if (root instanceof ShadowRoot && !this.hookedRoots.has(root)) { // submit events do not leave a shadow tree
+      this.hookedRoots.add(root);
+      root.addEventListener('submit', this.onSubmit, true);
+    }
     const role = classifyField(el);
     if (this.isProfileContext(el, role)) {
       void this.suggestProfile(el);
@@ -97,48 +112,57 @@ export class AutofillController {
   }
 
   private async suggestProfile(anchor: HTMLInputElement, triggered = false): Promise<void> {
-    let items;
+    let items, inlineMenu;
     try {
-      ({ items } = await rpc('fill.profiles', {}));
+      ({ items, inlineMenu } = await rpc('fill.profiles', {}));
     } catch {
       return; // locked, or insecure origin
     }
-    if (!items.length) return;
+    if (!items.length || (!triggered && !inlineMenu)) return;
     const plan = triggered ? planTriggeredFill(items) : { kind: 'menu' as const };
     if (plan.kind === 'fill') return this.fillProfile(anchor, plan.id);
     showInlineMenu(
       anchor,
       profileMenuItems(items),
       (picked) => void this.fillProfile(anchor, picked.id).catch(hideInlineMenu),
+      true, // offered on every site, also hostile ones
     );
   }
 
   private async fillProfile(anchor: HTMLInputElement, id: string): Promise<void> {
     const { values } = await rpc('fill.profile', { id });
     hideInlineMenu(); // an open menu covers the fields below the anchor; fillForm skips covered fields
-    for (const { input, role } of this.siblingRoles(anchor)) {
-      const v = (values as Record<string, string | undefined>)[role];
-      if (!v || !PROFILE_ROLES.has(role)) continue;
-      if (input instanceof HTMLSelectElement) fillSelect(input, role, v);
-      else fillField(input, v);
-    }
-  }
-
-  private async suggest(anchor: HTMLInputElement, form: DetectedForm, triggered = false): Promise<void> {
-    let items;
-    try {
-      ({ items } = await rpc('items.forOrigin', { origin: location.origin }));
-    } catch { return; } // locked
-    const menu = loginMenuItems(items);
-    const plan = triggered ? planTriggeredFill(menu) : { kind: 'menu' as const };
-    if (plan.kind === 'fill') return this.fillWith(form, plan.id);
-    if (plan.kind === 'none') return;
-    showInlineMenu(anchor, menu, (picked) => {
-      void this.fillWith(form, picked.id).catch(hideInlineMenu); // locked since the menu opened
+    this.fill(() => {
+      for (const { input, role } of this.siblingRoles(anchor)) {
+        const v = (values as Record<string, string | undefined>)[role];
+        if (!v || !PROFILE_ROLES.has(role)) continue;
+        if (input instanceof HTMLSelectElement) fillSelect(input, role, v);
+        else fillField(input, v);
+      }
     });
   }
 
-  private async fillWith(form: DetectedForm, id: string): Promise<void> {
+  private fill(fn: () => void): void {
+    this.filling = true;
+    try { fn(); } finally { this.filling = false; }
+  }
+
+  private async suggest(anchor: HTMLInputElement, form: DetectedForm, triggered = false): Promise<void> {
+    let items, inlineMenu, submit: boolean | undefined;
+    try {
+      ({ items, inlineMenu, submit } = await rpc('items.forOrigin', { origin: location.origin }));
+    } catch { return; } // locked
+    if (!triggered && !inlineMenu) return;
+    const menu = loginMenuItems(items);
+    const plan = triggered ? planTriggeredFill(menu) : { kind: 'menu' as const };
+    if (plan.kind === 'fill') return this.fillWith(form, plan.id, submit);
+    if (plan.kind === 'none') return;
+    showInlineMenu(anchor, menu, (picked) => {
+      void this.fillWith(form, picked.id, submit).catch(hideInlineMenu); // locked since the menu opened
+    });
+  }
+
+  private async fillWith(form: DetectedForm, id: string, submit = false): Promise<void> {
     const [u, p] = await Promise.all([
       rpc('secret.reveal', { id, fieldId: FIELD_USERNAME }),
       rpc('secret.reveal', { id, fieldId: FIELD_PASSWORD }),
@@ -149,7 +173,8 @@ export class AutofillController {
       otp = t.code ?? undefined;
     }
     hideInlineMenu(); // an open menu covers the fields below the anchor; fillForm skips covered fields
-    fillForm(form, { username: u.value ?? undefined, password: p.value ?? undefined, otp });
+    const full = form.kind === 'login' && !!form.password && !!p.value && (!form.username || !!u.value || !!form.username.value);
+    this.fill(() => fillForm(form, { username: u.value ?? undefined, password: p.value ?? undefined, otp }, { submit: submit && full }));
     // u/p/otp go out of scope here; nothing is cached.
   }
 
@@ -196,11 +221,14 @@ export class AutofillController {
    * keeps the password), then ask whether to prompt. Runs for SPA logins (no navigation) too.
    */
   async captureOnSubmit(form: DetectedForm): Promise<void> {
-    const password = form.newPassword[0]?.value || form.password?.value || '';
-    if (!password) return;
+    const fields = collectInputs(form.container).filter(isVisible).map((i) => ({ role: classifyField(i), value: i.value }));
+    const password = typedPassword(fields);
+    const username = form.username?.value ?? '';
+    if (!password && !username) return;
     try {
-      await rpc('credentials.stage', { username: form.username?.value ?? '', password });
+      await rpc('credentials.stage', { username, password }); // a user name alone: kept for the password step
     } catch { return; }
+    if (!password) return;
     setTimeout(() => void this.checkPending(), 800);
   }
 

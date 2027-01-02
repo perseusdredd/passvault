@@ -25,10 +25,10 @@ export interface RpcMap {
   'items.get':          { req: { id: string };                   res: { item: VaultItem | null } };
   'items.save':         { req: { item: VaultItem };              res: { ok: boolean; id: string } };
   'items.delete':       { req: { id: string; hard?: boolean };   res: { ok: boolean } };
-  'items.forOrigin':    { req: { origin: string };               res: { items: ItemMeta[] } };
+  'items.forOrigin':    { req: { origin: string };               /** pages also get the autofill settings */ res: { items: ItemMeta[]; inlineMenu?: boolean; submit?: boolean } };
   'secret.reveal':      { req: { id: string; fieldId: string };  res: { value: string | null } };
   // --- card / identity autofill: list is metadata only; values are resolved in the background for ONE picked item ---
-  'fill.profiles':      { req: {};                               res: { items: Array<{ id: string; title: string; type: 'creditCard' | 'identity'; subtitle?: string }> } };
+  'fill.profiles':      { req: {};                               res: { items: Array<{ id: string; title: string; type: 'creditCard' | 'identity'; subtitle?: string }>; inlineMenu: boolean } };
   'fill.profile':       { req: { id: string };                   res: { values: Partial<Record<ProfileKey, string>> } };
   // --- save/update prompt: the page never sees the password again; the background holds it per tab (2 min) ---
   'credentials.stage':   { req: { username: string; password: string }; res: { ok: true } };
@@ -44,8 +44,10 @@ export interface RpcMap {
   'settings.get':       { req: {};                               res: { settings: Settings } };
   'settings.set':       { req: { patch: Partial<Settings> };     res: { ok: true } };
   // --- passkeys (WebAuthn JSON crosses the boundary as opaque serializable data) ---
-  'passkey.create':     { req: { origin: string; options: unknown }; res: { ok: boolean; credential?: unknown; error?: string } };
-  'passkey.get':        { req: { origin: string; options: unknown }; res: { ok: boolean; assertion?: unknown; error?: string } };
+  'passkey.create':     { req: { origin: string; options: unknown; frame?: FrameContext; requestId?: string }; res: { ok: boolean; credential?: unknown; error?: string } };
+  /** the page gave up (abort, navigation): close the window of that request */
+  'passkey.cancel':     { req: { requestId: string }; res: { ok: true } };
+  'passkey.get':        { req: { origin: string; options: unknown; frame?: FrameContext; requestId?: string }; res: { ok: boolean; assertion?: unknown; error?: string } };
   // --- passkey manager (extension pages only): public metadata, never the private key ---
   'passkeys.list':      { req: {};                               res: { passkeys: PasskeySummary[] } };
   // --- trash (extension pages only): metadata of soft-deleted items; restore / purge act only on trashed items ---
@@ -148,7 +150,10 @@ export async function rpc<M extends RpcMethod>(method: M, payload: RpcReq<M>): P
  */
 export type SenderContext =
   | { kind: 'extension' }
-  | { kind: 'content'; /** origin derived from sender.url */ origin: string; tabId?: number; frameId?: number };
+  | { kind: 'content'; /** origin derived from sender.url */ origin: string; /** sender.url */ url?: string; tabId?: number; frameId?: number };
+
+/** Where a passkey request comes from: embedded in another site? */
+export interface FrameContext { crossOrigin: boolean; topOrigin?: string }
 
 /** Handler registry type — background implements one fn per method. */
 export type RpcHandlers = {

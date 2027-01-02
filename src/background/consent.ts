@@ -101,7 +101,7 @@ export function handleConsentMessage(msg: unknown): ConsentMessage | undefined {
   const m = msg as {
     __pvConsent?: unknown;
     id?: unknown;
-    result?: { id?: unknown; approved?: unknown; verified?: unknown; password?: unknown };
+    result?: { id?: unknown; accountId?: unknown; approved?: unknown; verified?: unknown; password?: unknown };
   };
   if (m.__pvConsent === 'pull' && typeof m.id === 'string') {
     const p = pending.get(m.id);
@@ -114,9 +114,15 @@ export function handleConsentMessage(msg: unknown): ConsentMessage | undefined {
     const pw = m.result.password;
     const result: ConsentResult = { id: m.result.id, approved, verified: approved && m.result.verified === true };
     if (approved && typeof pw === 'string' && pw.length > 0 && pw.length <= 4096) result.password = pw;
+    if (approved && typeof m.result.accountId === 'string') result.accountId = m.result.accountId;
     settle(m.result.id, result, true);
   }
   return undefined;
+}
+
+/** The page took its request back: close the window, nothing is approved. */
+export function cancelConsent(requestId: string): void {
+  for (const [id, p] of pending) if (p.request.requestId === requestId) settle(id, deny(id), true);
 }
 
 /** A user closing the window without deciding is a denial. */

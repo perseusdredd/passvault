@@ -16,6 +16,12 @@ export interface ConsentRequest {
   origin: string;
   /** account/user label to show, when known */
   accountLabel?: string;
+  /** several passkeys match: the user picks one (newest first) */
+  accounts?: Array<{ id: string; label: string }>;
+  /** the request comes from a frame inside this other site ('' = some other site) */
+  embeddedIn?: string;
+  /** names the page's request, so the page can take it back */
+  requestId?: string;
   /** whether the RP asked for user verification ('required'|'preferred'|'discouraged') */
   userVerification?: string;
   /** the vault is locked: the window asks for the master password and unlocks with it */
@@ -27,6 +33,8 @@ export interface ConsentResult {
   approved: boolean;
   /** true only when the user re-verified during this consent (sets WebAuthn UV) */
   verified: boolean;
+  /** the chosen entry of `accounts` */
+  accountId?: string;
   /** master password the user re-typed in the consent window, for the background to
    *  VERIFY (so `verified`/UV reflects a real re-auth, not just a non-empty field).
    *  Travels only over extension-internal runtime messaging, never to any web page;

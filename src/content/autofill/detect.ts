@@ -53,7 +53,7 @@ const RE = {
   ccNumber: /card[ _-]?(?:number|no|num)|cc[ _-]?(?:number|num|no)|ccnumber|cardnumber|credit[ _-]?card/,
   ccExp: /\bexp(?:iry|iration|ire)?[ _-]?(?:date|month|year)?\b|valid[ _-]?(?:thru|through|until)|mm\s*\/\s*yy/,
   ccCvv: /\b(cvv|cvc|cvv2|csc|cid)\b|security[ _-]?code|card[ _-]?verification/,
-  newPassword: /new[ _-]?pass|confirm[ _-]?pass|pass(?:word)?[ _-]?confirm|re-?type|repeat[ _-]?pass|create[ _-]?pass|choose[ _-]?pass/,
+  newPassword: /new[ _-]?pass|confirm[ _-]?pass|pass(?:word)?[ _-]?confirm|re-?type|repeat[ _-]?pass|create[ _-]?pass|choose[ _-]?pass|yeni[ _-]?(?:şifre|sifre|parola)|(?:şifre|sifre|parola)\S*[ _-]*\(?(?:tekrar|onay|doğrula)|tekrar\S*[ _-]?(?:şifre|sifre|parola)|neues[ _-]?(?:passwort|kennwort)|nouveau[ _-]?mot|nueva[ _-]?contrase/,
   password: /pass(?:word|wd|phrase)?|pwd|kennwort|contrase|mot[ _-]?de[ _-]?passe|şifre|sifre|parola/,
   email: /e-?mail|mail[ _-]?address/,
   username: /user(?:name|[ _-]?id)?|login|account|uname|handle|identifier|customer[ _-]?id|member|kullan[ıi]c[ıi]/,
@@ -120,14 +120,18 @@ export function classifyFieldLike(f: FieldLike): FieldRole {
   if (NON_TEXT.includes(type)) return 'unknown';
 
   // 2. input type
+  const h = hints(f);
   if (type === 'password') {
-    return RE.newPassword.test(hints(f)) ? 'newPassword' : 'password';
+    // sites also mask card codes and one-time codes ("passcode" alone stays a password)
+    if (RE.ccCvv.test(h)) return 'ccCvv';
+    if (RE.otp.test(h.replace(/passcode/g, '')) && !RE.password.test(h)) return 'otp';
+    return RE.newPassword.test(h) ? 'newPassword' : 'password';
   }
   if (type === 'email') return 'email';
-  if (type === 'tel') return 'phone';
+  // type=tel is also used for its number keypad: a name that says otherwise wins
+  if (type === 'tel' && (RE.phone.test(h) || ![RE.ccCvv, RE.ccName, RE.ccNumber, RE.ccExp, RE.otp].some((re) => re.test(h)))) return 'phone';
 
   // 3. text heuristics (most specific first)
-  const h = hints(f);
   if (!h.trim()) return 'unknown';
   if (RE.ccCvv.test(h)) return 'ccCvv';
   if (RE.ccName.test(h)) return 'ccName';

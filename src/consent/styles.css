@@ -3,9 +3,13 @@
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
 .pv-card { padding:18px; display:flex; flex-direction:column; gap:8px; }
 h1 { font-size:16px; margin:0 0 4px; }
-.pv-site { font-size:18px; font-weight:600; word-break:break-all; }
-.pv-origin, .pv-note, .pv-label { color:var(--mut); font-size:12px; word-break:break-all; }
+.pv-site { font-size:18px; font-weight:600; overflow-wrap:anywhere; }
+.pv-origin, .pv-note, .pv-label { color:var(--mut); font-size:12px; overflow-wrap:anywhere; }
 .pv-account { font-weight:500; }
+.pv-accounts { border:1px solid var(--bd); border-radius:6px; margin:0; padding:8px 12px; display:flex; flex-direction:column; max-height:150px; overflow:auto; }
+.pv-accounts .pv-account { display:flex; align-items:center; gap:8px; padding:5px 0; cursor:pointer; overflow-wrap:anywhere; }
+.pv-accounts input { margin:0; flex:none; }
+.pv-warn { border:1px solid var(--dn); border-radius:6px; padding:6px 8px; font-size:12px; overflow-wrap:anywhere; }
 .pv-err { color:var(--dn); min-height:1em; font-size:12px; }
 .pv-msg { padding:18px; }
 input { padding:8px; border:1px solid var(--bd); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }

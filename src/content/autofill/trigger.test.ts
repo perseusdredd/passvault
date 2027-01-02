@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deepActiveElement, parseFillMessage, planTriggeredFill, loginMenuItems, profileMenuItems } from './trigger';
+import { deepActiveElement, parseFillMessage, planTriggeredFill, loginMenuItems, profileMenuItems, typedPassword } from './trigger';
 
 describe('parseFillMessage', () => {
   it('accepts our own fill message', () => {
@@ -52,5 +52,15 @@ describe('menu rows', () => {
       { id: 'm', title: 'Master', type: 'creditCard' },
       { id: 'i', title: 'Me', type: 'identity' },
     ]).map((r) => r.subtitle)).toEqual(['•••• 4242', 'Card', 'Identity']);
+  });
+});
+
+describe('typedPassword', () => {
+  const f = (role: string, value: string) => ({ role, value });
+  it('takes the new password, also when every field looks the same', () => {
+    expect(typedPassword([f('password', 'old'), f('password', 'new'), f('password', 'new')])).toBe('new');
+    expect(typedPassword([f('password', 'old'), f('newPassword', 'new')])).toBe('new');
+    expect(typedPassword([f('username', 'ada'), f('password', 'pw')])).toBe('pw');
+    expect(typedPassword([f('username', 'ada'), f('password', '')])).toBe('');
   });
 });

@@ -16,6 +16,9 @@ export interface ConsentView {
   needsPassword: boolean;
   /** vault is locked: the password unlocks it (required) */
   locked: boolean;
+  /** the page sits in a frame of this site (or of an unknown one) */
+  embedded: string | null;
+  accounts: Array<{ id: string; label: string }>;
   /** set when the origin host differs from rpId (parent-domain use) */
   rpNote: string | null;
 }
@@ -30,6 +33,8 @@ export function formatRequest(r: ConsentRequest, locale: Locale = DEFAULT_LOCALE
     account: r.accountLabel?.trim() ? r.accountLabel : null,
     needsPassword: r.userVerification === 'required' || r.locked === true,
     locked: r.locked === true,
+    embedded: r.embeddedIn === undefined ? null : r.embeddedIn ? fmt(t('embeddedIn', locale), { site: r.embeddedIn }) : t('embedded', locale),
+    accounts: r.accounts ?? [],
     rpNote: host && host !== r.rpId.toLowerCase() ? fmt(t('requestFrom', locale), { host }) : null,
   };
 }
@@ -40,8 +45,9 @@ export function formatRequest(r: ConsentRequest, locale: Locale = DEFAULT_LOCALE
  * for the background to VERIFY. `verified` is only a hint (password was supplied);
  * the real UV decision is the background's. Empty password => no `password` key.
  */
-export function buildResult(id: string, approved: boolean, password: string): ConsentResult {
+export function buildResult(id: string, approved: boolean, password: string, accountId?: string): ConsentResult {
   if (!approved) return { id, approved: false, verified: false };
-  if (password.length === 0) return { id, approved: true, verified: false };
-  return { id, approved: true, verified: true, password };
+  const picked = accountId === undefined ? {} : { accountId };
+  if (password.length === 0) return { id, approved: true, verified: false, ...picked };
+  return { id, approved: true, verified: true, password, ...picked };
 }

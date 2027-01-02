@@ -31,7 +31,8 @@ export default defineConfig({
       'unlimitedStorage', // files in items: the vault can outgrow the 10 MB default
       'idle',
       'alarms',
-      browser === 'firefox' ? 'clipboardWrite' : 'offscreen',
+      'clipboardWrite', // without it the timed clear in the offscreen document is refused
+      ...(browser === 'firefox' ? [] : ['offscreen']),
       'contextMenus',
     ],
     // Fill the focused form; the user can rebind it at chrome://extensions/shortcuts.

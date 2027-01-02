@@ -80,6 +80,8 @@ export interface PasskeyRecord {
   publicKey: B64;
   signCount: number;
   createdAt: number;
+  /** registered with the "backup eligible" flag (imported ones): it must be repeated at every sign-in */
+  backedUp?: boolean;
 }
 
 export interface Vault {

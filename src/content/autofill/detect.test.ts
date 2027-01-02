@@ -94,3 +94,27 @@ describe('classifyFieldLike on <select>', () => {
     expect(c({ type: 'select-one', autocomplete: 'shipping address-level1' })).toBe('state');
   });
 });
+
+describe('a name that contradicts the input type', () => {
+  it('type=tel is often only a number keypad', () => {
+    expect(c({ type: 'tel', name: 'cardnumber' })).toBe('ccNumber');
+    expect(c({ type: 'tel', name: 'exp' })).toBe('ccExp');
+    expect(c({ type: 'tel', name: 'cvc' })).toBe('ccCvv');
+    expect(c({ type: 'tel', name: 'otp' })).toBe('otp');
+    expect(c({ type: 'tel', labelText: 'Phone number for your verification code' })).toBe('phone');
+    expect(c({ type: 'tel', name: 'contact' })).toBe('phone');
+  });
+  it('type=password may hide a card code or a one-time code', () => {
+    expect(c({ type: 'password', name: 'cvv' })).toBe('ccCvv');
+    expect(c({ type: 'password', name: 'otp' })).toBe('otp');
+    expect(c({ type: 'password', placeholder: 'Passcode' })).toBe('password');
+    expect(c({ type: 'password', labelText: 'One-time password or password' })).toBe('password');
+  });
+  it('change forms in Turkish and other languages', () => {
+    for (const s of ['Yeni şifre', 'Yeni parola', 'Yeni şifre (tekrar)', 'Parola tekrar', 'Şifrenizi tekrar girin', 'Neues Passwort', 'Nouveau mot de passe', 'Nueva contraseña']) {
+      expect(c({ type: 'password', labelText: s }), s).toBe('newPassword');
+    }
+    expect(c({ type: 'password', labelText: 'Mevcut şifre' })).toBe('password');
+    expect(c({ type: 'password', labelText: 'Şifre' })).toBe('password');
+  });
+});

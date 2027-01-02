@@ -20,7 +20,8 @@
     "desktop:build": "vite build -c desktop/vite.config.ts",
     "ios:build": "vite build -c ios/web/vite.config.ts",
     "a11y": "node scripts/a11y-audit.mjs",
-    "perf": "node scripts/perf-popup.mjs"
+    "perf": "node scripts/perf-popup.mjs",
+    "pages": "node scripts/page-check.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

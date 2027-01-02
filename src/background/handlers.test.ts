@@ -5,8 +5,10 @@ import { PassVaultStore } from '@core/vault/store';
 import type { VaultItem } from '@core/models/item';
 import { DEFAULT_SETTINGS } from '@core/models/settings';
 import type { RpcMethod, RpcReq, SenderContext } from '@/lib/rpc';
+import type { ConsentRequest, ConsentResult } from '@/lib/consent';
+import { cancelConsent, requestConsent } from './consent';
 import { createHandlers } from './handlers';
-import { CONTENT_ALLOWED, dispatch, isRpcError } from './router';
+import { CONTENT_ALLOWED, classifySender, dispatch, isRpcError } from './router';
 
 const fastKdf = () => ({ ...cryptoEngine.newKdfParams(), algo: 'pbkdf2' as const, iterations: 1000 });
 
@@ -188,8 +190,10 @@ describe('background handlers via dispatch', () => {
       const bad = await callAs(content('https://evil.test'))('secret.reveal', { id: saved.id, fieldId: 'pw' });
       expect(isRpcError(bad)).toBe(true);
       expect(JSON.stringify(bad)).not.toContain('p@ss-w0rd');
-      const good = await callAs(content('https://www.example.com'))('secret.reveal', { id: saved.id, fieldId: 'pw' });
-      expect(good.value).toBe('p@ss-w0rd');
+      // by meaning: the field id is 'pw', as random as the ids of imported items
+      const page = callAs(content('https://www.example.com'));
+      expect((await page('secret.reveal', { id: saved.id, fieldId: 'password' })).value).toBe('p@ss-w0rd');
+      expect((await page('secret.reveal', { id: saved.id, fieldId: 'pw' })).value).toBeNull();
     });
 
     it('totp.now is origin-bound for content senders', async () => {
@@ -245,9 +249,8 @@ describe('background handlers via dispatch', () => {
       const c = callAs(content('https://example.com'));
       const silent = await c('passkey.get', { origin: 'x', options: { challenge: 'AAAA', mediation: 'silent' } });
       expect(silent).toEqual({ ok: false, error: 'declined' });
-      // conditional is no longer auto-declined: invalid options fail with a generic error
       const cond = await c('passkey.create', { origin: 'x', options: { mediation: 'conditional' } });
-      expect(cond).toEqual({ ok: false, error: 'error' });
+      expect(cond).toEqual({ ok: false, error: 'declined' });
       const broken = await c('passkey.create', { origin: 'x', options: {} });
       expect(broken.ok).toBe(false);
       expect(['declined', 'error']).toContain(broken.error);
@@ -1212,5 +1215,139 @@ describe('alias RPCs', () => {
 
     expect((await call('alias.setKey', { apiKey: '' })).ok).toBe(true);
     expect((await call('alias.status', {})).configured).toBe(false);
+  });
+});
+
+describe('what a page gets', () => {
+  const page = (url: string, extra: object = {}) => classifySender({ id: 'x', url, tab: { id: 1 } as chrome.tabs.Tab, frameId: 0, ...extra }, 'chrome-extension://x/');
+  const pw = (id: string, value: string) => ({ id, label: 'Password', kind: 'password' as const, value, concealed: true });
+  const user = (id: string, value: string) => ({ id, label: 'E-posta', kind: 'text' as const, value });
+  const login = (uri: VaultItem['uris'][number], fields: VaultItem['sections'][number]['fields']): VaultItem => ({ ...item(), uris: [uri], sections: [{ id: 's', fields }] });
+
+  it('a sandboxed document has the address of the site but not its origin: refused', () => {
+    expect(page('https://shop.example/mail', { origin: 'null' })).toBeNull();
+    expect(page('https://shop.example/mail', { origin: 'https://shop.example' })).toMatchObject({ kind: 'content', origin: 'https://shop.example' });
+  });
+
+  it('address modes with a path look at the page address', async () => {
+    const { call, callAs } = await setup();
+    await call('vault.create', { masterPassword: 'm' });
+    await call('items.save', { item: login({ href: 'https://x.com/admin', match: 'startsWith' }, [user('a', 'root'), pw('b', 'p1')]) });
+    await call('items.save', { item: login({ href: 'https://x.com/login', match: 'exact' }, [user('a', 'ada'), pw('b', 'p2')]) });
+    const users = async (url: string) => (await callAs(page(url)!)('items.forOrigin', { origin: '' })).items.map((i: { subtitle: string }) => i.subtitle);
+    expect(await users('https://x.com/admin/users')).toEqual(['root']);
+    expect(await users('https://x.com/login?next=%2F')).toEqual(['ada']);
+    expect(await users('https://x.com/')).toEqual([]);
+  });
+
+  describe('save prompt without a user name on the page', () => {
+    async function site(...logins: Array<[string, string]>) {
+      const { call, callAs } = await setup();
+      await call('vault.create', { masterPassword: 'm' });
+      for (const [u, p] of logins) await call('items.save', { item: login({ href: 'https://x.com', match: 'host' }, [user('r1', u), ...(p ? [pw('r2', p)] : [])]) });
+      const tab = callAs(page('https://x.com/password')!);
+      const submit = async (username: string, password: string) => { await tab('credentials.stage', { username, password }); return tab('credentials.pending', {}); };
+      const saved = async () => {
+        const all = [];
+        for (const m of (await call('items.list', {})).items) all.push((await call('items.get', { id: m.id })).item.sections.flatMap((s: { fields: Array<{ value: string }> }) => s.fields.map((f) => f.value)));
+        return all.sort();
+      };
+      return { tab, submit, saved };
+    }
+
+    it('a password already saved asks nothing; a changed one updates the only login', async () => {
+      const s = await site(['ada', 'old']);
+      expect((await s.submit('', 'old')).action).toBe('none');
+      expect((await s.submit('', 'new')).action).toBe('update');
+      expect((await s.tab('credentials.commit', { accept: true })).saved).toBe('updated');
+      expect(await s.saved()).toEqual([['ada', 'new']]);
+    });
+
+    it('with two logins the name typed on the step before decides', async () => {
+      const s = await site(['ada', 'a1'], ['bob', 'b1']);
+      await s.tab('credentials.stage', { username: 'bob', password: '' });
+      expect((await s.tab('credentials.pending', {})).action).toBe('none');
+      expect((await s.submit('', 'b2')).action).toBe('update');
+      await s.tab('credentials.commit', { accept: true });
+      expect(await s.saved()).toEqual([['ada', 'a1'], ['bob', 'b2']]);
+    });
+
+    it('update adds the password to a login that had none', async () => {
+      const s = await site(['ada', '']);
+      expect((await s.submit('ada', 'first')).action).toBe('update');
+      await s.tab('credentials.commit', { accept: true });
+      expect(await s.saved()).toEqual([['ada', 'first']]);
+    });
+  });
+});
+
+describe('passkeys on real sites', () => {
+  const b64 = (s: string) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/')));
+  const flags = (s: string) => atob(s.replace(/-/g, '+').replace(/_/g, '/')).charCodeAt(32);
+  async function site(answer: (req: ConsentRequest) => Partial<ConsentResult> = () => ({})) {
+    installFakeChrome();
+    const store = new PassVaultStore(new MemStorage(), { newKdf: fastKdf });
+    await store.init();
+    const asked: ConsentRequest[] = [];
+    const handlers = createHandlers({ store, requestConsent: async (req) => { asked.push(req); return { id: req.id, approved: true, verified: false, ...answer(req) }; } });
+    const from = (origin: string, frameId = 0) => <M extends RpcMethod>(method: M, payload: RpcReq<M>) =>
+      dispatch(handlers, { __passvault: true, method, payload }, { kind: 'content', origin, tabId: 1, frameId }) as Promise<any>;
+    await store.create('m');
+    const create = (origin: string, name = 'ada', more: object = {}) => from(origin)('passkey.create', { origin, options: {
+      rp: { id: 'example.com', name: 'Example' }, user: { id: 'dXNlcg', name, displayName: name }, challenge: 'AAAA', pubKeyCredParams: [{ type: 'public-key', alg: -7 }], ...more } });
+    const get = { origin: '', options: { challenge: 'AAAA', rpId: 'example.com' } };
+    return { store, asked, from, create, get };
+  }
+
+  it('works on every subdomain of its rpId, and on no other site', async () => {
+    const s = await site();
+    expect((await s.create('https://accounts.example.com')).ok).toBe(true);
+    for (const o of ['https://accounts.example.com', 'https://www.example.com', 'https://example.com']) expect((await s.from(o)('passkey.get', s.get)).ok, o).toBe(true);
+    expect((await s.from('https://example.com.evil.test')('passkey.get', s.get)).ok).toBe(false);
+  });
+
+  it('several accounts: the consent window lists them and the chosen one signs', async () => {
+    let pick = '';
+    const s = await site((req) => (req.accounts ? { accountId: req.accounts.find((a) => a.label === pick)?.id } : {}));
+    const ids: Record<string, string> = {};
+    for (const n of ['ada', 'bob']) ids[n] = (await s.create('https://example.com', n)).credential.id;
+    for (pick of ['ada', 'bob']) expect((await s.from('https://example.com')('passkey.get', s.get)).assertion.id).toBe(ids[pick]);
+    expect(s.asked.at(-1)!.accounts!.map((a) => a.label).sort()).toEqual(['ada', 'bob']);
+  });
+
+  it('says so when the page is embedded in another site', async () => {
+    const s = await site();
+    await s.create('https://example.com');
+    const client = async (frameId: number, frame?: { crossOrigin: boolean; topOrigin?: string }) =>
+      b64((await s.from('https://example.com', frameId)('passkey.get', { ...s.get, frame })).assertion.response.clientDataJSON);
+    expect(await client(0)).toMatchObject({ crossOrigin: false });
+    expect(await client(5, { crossOrigin: true, topOrigin: 'https://host.test' })).toMatchObject({ crossOrigin: true, topOrigin: 'https://host.test' });
+    expect(s.asked.at(-1)!.embeddedIn).toBe('https://host.test');
+    expect(await client(5)).toMatchObject({ crossOrigin: true }); // did not say: treated as embedded
+    expect(await client(5, { crossOrigin: false })).toMatchObject({ crossOrigin: false });
+  });
+
+  it('an already registered key is reported as such; flags of an imported key are repeated', async () => {
+    const s = await site();
+    const made = await s.create('https://example.com');
+    expect(await s.create('https://example.com', 'ada', { excludeCredentials: [{ type: 'public-key', id: made.credential.id }] })).toEqual({ ok: false, error: 'InvalidStateError' });
+    const auth = async () => flags((await s.from('https://example.com')('passkey.get', s.get)).assertion.response.authenticatorData);
+    expect(await auth()).toBe(0x01);
+    const [m] = await s.store.listItems({ type: 'passkey' });
+    await s.store.updateItem(m!.id, (it) => ({ ...it, passkey: { ...it.passkey!, backedUp: true } }));
+    expect(await auth()).toBe(0x19);
+  });
+
+  it('a request the page took back closes its window and approves nothing', async () => {
+    const closed: number[] = [];
+    const env = { openWindow: async () => 42, closeWindow: (id: number) => void closed.push(id), timeoutMs: 5000 };
+    const r = requestConsent({ id: 'c1', kind: 'create', rpId: 'a.test', origin: 'https://cancel.test', requestId: '1:0:n' }, env);
+    await Promise.resolve();
+    await Promise.resolve();
+    cancelConsent('1:0:other');
+    expect(closed).toEqual([]);
+    cancelConsent('1:0:n');
+    expect((await r).approved).toBe(false);
+    expect(closed).toEqual([42]);
   });
 });

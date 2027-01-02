@@ -35,6 +35,13 @@ export function profileMenuItems(items: Array<{ id: string; title: string; type:
   return items.map((i) => ({ id: i.id, title: i.title, subtitle: i.subtitle || (i.type === 'creditCard' ? 'Card' : 'Identity') }));
 }
 
+/** The password a submitted form sets: one typed twice (new + repeat), else the new one, else the only one. */
+export function typedPassword(fields: Array<{ role: string; value: string }>): string {
+  const typed = fields.filter((f) => f.value && (f.role === 'password' || f.role === 'newPassword'));
+  const twice = typed.find((f, i) => typed.some((g, j) => j > i && g.value === f.value));
+  return (twice ?? typed.find((f) => f.role === 'newPassword') ?? typed[0])?.value ?? '';
+}
+
 interface ActiveLike { activeElement: unknown }
 /** document.activeElement stops at a shadow host; follow open shadow roots down to the real field. */
 export function deepActiveElement(doc: ActiveLike): unknown {

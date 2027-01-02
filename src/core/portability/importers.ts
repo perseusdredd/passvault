@@ -237,7 +237,7 @@ function bwPasskey(c: Obj): PasskeyRecord | null {
     return {
       credentialId: b64url(raw), rpId: str(c['rpId']), userHandle: b64url(unb64(str(c['userHandle']))), userName: str(c['userName']),
       privateKey: b64url(key), publicKey: b64url(Uint8Array.from([...P256_SPKI, ...point])),
-      signCount: Number(c['counter']) || 0, createdAt: Date.parse(str(c['creationDate'])) || Date.now(),
+      signCount: Number(c['counter']) || 0, backedUp: true, createdAt: Date.parse(str(c['creationDate'])) || Date.now(),
     };
   } catch {
     return null;

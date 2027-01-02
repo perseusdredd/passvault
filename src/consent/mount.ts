@@ -37,12 +37,31 @@ export function mount(root: HTMLElement): void {
   );
 }
 
+function accountPicker(accounts: Array<{ id: string; label: string }>, legend: string, onPick: (id: string) => void): HTMLElement {
+  const box = el('fieldset', 'pv-accounts');
+  box.append(el('legend', 'pv-label', legend));
+  accounts.forEach((a, i) => {
+    const label = el('label', 'pv-account');
+    const radio = el('input');
+    radio.type = 'radio';
+    radio.name = 'account';
+    radio.checked = i === 0;
+    radio.addEventListener('change', () => onPick(a.id));
+    label.append(radio, el('span', undefined, a.label));
+    box.append(label);
+  });
+  return box;
+}
+
 function render(root: HTMLElement, req: ConsentRequest, locale: Locale): void {
   const v = formatRequest(req, locale);
   const card = el('div', 'pv-card');
   card.append(el('h1', undefined, v.title), el('div', 'pv-site', v.site), el('div', 'pv-origin', v.origin));
   if (v.rpNote) card.append(el('div', 'pv-note', v.rpNote));
-  if (v.account) card.append(el('div', 'pv-account', fmt(t('account', locale), { account: v.account })));
+  if (v.embedded) card.append(el('div', 'pv-warn', v.embedded));
+  let accountId = v.accounts[0]?.id;
+  if (v.accounts.length > 1) card.append(accountPicker(v.accounts, t('chooseAccount', locale), (picked) => { accountId = picked; }));
+  else if (v.account) card.append(el('div', 'pv-account', fmt(t('account', locale), { account: v.account })));
 
   const pw = el('input');
   pw.type = 'password';
@@ -66,7 +85,7 @@ function render(root: HTMLElement, req: ConsentRequest, locale: Locale): void {
     if (done) return;
     if (approved && v.locked && pw.value.length === 0) { pw.focus(); return; } // unlocking needs the password
     done = true;
-    const result = buildResult(req.id, approved, pw.value);
+    const result = buildResult(req.id, approved, pw.value, accountId);
     pw.value = ''; // clear immediately; the background verifies and never stores/logs it
     const out: ConsentMessage = { __pvConsent: 'result', result };
     void chrome.runtime.sendMessage(out).finally(() => window.close());

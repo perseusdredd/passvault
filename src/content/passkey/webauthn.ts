@@ -1,4 +1,5 @@
 /** Software WebAuthn authenticator (ES256 / P-256) built on Web Crypto. */
+import type { FrameContext } from '@/lib/rpc';
 import { getDomain, parse } from 'tldts';
 import type { PasskeyRecord } from '@core/models/item';
 import { toB64url, type Bytes } from './b64url';
@@ -9,6 +10,8 @@ import type {
 
 export const FLAG_UP = 0x01;
 export const FLAG_UV = 0x04;
+export const FLAG_BE = 0x08;
+export const FLAG_BS = 0x10;
 export const FLAG_AT = 0x40;
 const ES256 = -7;
 
@@ -61,24 +64,6 @@ export class PasskeyError extends Error {
 export const isDeclined = (e: unknown): e is DeclinedError =>
   e instanceof DeclinedError || (e as { declined?: unknown } | null)?.declined === true;
 
-export interface FrameContext { crossOrigin: boolean; topOrigin?: string }
-
-/** Detect whether we run in a cross-origin frame. Same-origin when no window exists. */
-export function detectFrameContext(origin: string): FrameContext {
-  try {
-    if (typeof window === 'undefined' || window.top === window) return { crossOrigin: false };
-    let top: string | undefined;
-    try { top = window.top?.location.origin; } catch { /* cross-origin: access throws */ }
-    if (!top) {
-      const anc = (window.location as Location & { ancestorOrigins?: DOMStringList }).ancestorOrigins;
-      if (anc && anc.length > 0) top = anc[anc.length - 1];
-    }
-    if (!top) return { crossOrigin: true };
-    return top !== origin ? { crossOrigin: true, topOrigin: top } : { crossOrigin: false };
-  } catch {
-    return { crossOrigin: true };
-  }
-}
 
 /** True when rpId has no registrable domain under the full Public Suffix List (private suffixes included). */
 export function isPublicSuffix(rpId: string): boolean {
@@ -173,7 +158,7 @@ export async function createCredential(
       throw new PasskeyError('InvalidStateError', 'credential already registered');
     }
   }
-  const frame = ctx.frame ?? detectFrameContext(origin);
+  const frame = ctx.frame ?? { crossOrigin: false };
   const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey));
   const spki = new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey));
@@ -222,7 +207,7 @@ export async function createCredential(
 }
 
 export type AssertionRecord =
-  Pick<PasskeyRecord, 'credentialId' | 'rpId' | 'userHandle' | 'signCount'> & { privateKeyPkcs8: Uint8Array };
+  Pick<PasskeyRecord, 'credentialId' | 'rpId' | 'userHandle' | 'signCount' | 'backedUp'> & { privateKeyPkcs8: Uint8Array };
 
 export interface AssertionResult {
   assertion: AssertionResultJSON;
@@ -236,10 +221,10 @@ export async function getAssertion(
   if (rpId !== record.rpId) throw new Error('SecurityError: rpId mismatch');
   // Synced platform passkeys always report 0; avoids counter races/rollback (SECURITY-REVIEW M3).
   const signCount = 0;
-  const frame = ctx.frame ?? detectFrameContext(origin);
+  const frame = ctx.frame ?? { crossOrigin: false };
   const authData = concat(
     await sha256(enc.encode(rpId)),
-    Uint8Array.of(FLAG_UP | (ctx.uv === true ? FLAG_UV : 0)),
+    Uint8Array.of(FLAG_UP | (ctx.uv === true ? FLAG_UV : 0) | (record.backedUp ? FLAG_BE | FLAG_BS : 0)),
     u32be(signCount),
   );
   const clientDataJSON = buildClientDataJSON('webauthn.get', options.challenge, origin, frame.crossOrigin, frame.topOrigin);

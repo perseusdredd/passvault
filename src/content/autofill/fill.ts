@@ -8,7 +8,7 @@
  * (a pick in our inline menu) and never silently on page load.
  * Secrets passed in live only for the duration of the call; never log them.
  */
-import { isVisible, type DetectedForm, type FieldRole, type FillableEl } from './detect';
+import { collectInputs, isVisible, type DetectedForm, type FieldRole, type FillableEl } from './detect';
 import { pickOption } from './selectMatch';
 
 export interface FillCredentials {
@@ -26,6 +26,8 @@ export function fillField(el: FillableEl, value: string): void {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el) as object, 'value')?.set ??
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
   el.focus({ preventScroll: true });
+  // checked after the focus: some sites keep a field readonly until then
+  if (el.disabled || (el instanceof HTMLInputElement && el.readOnly)) return;
   if (setter) setter.call(el, value);
   else el.value = value;
   el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -50,7 +52,10 @@ export function fillForm(form: DetectedForm, creds: FillCredentials, opts: FillO
     if (form.password) put(form.password, pw);
     else form.newPassword.forEach((p) => put(p, pw));
   }
-  put(form.otp, creds.otp);
+  // one box per digit: spread the code over the boxes
+  const boxes = form.otp?.maxLength === 1 ? collectInputs(form.container).filter((i) => i.maxLength === 1 && isVisible(i)) : [];
+  if (creds.otp && boxes.length >= creds.otp.length) [...creds.otp].forEach((c, i) => put(boxes[i]!, c));
+  else put(form.otp, creds.otp);
   if (opts.submit) submitForm(form);
 }
 

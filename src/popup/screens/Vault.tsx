@@ -174,9 +174,8 @@ export function VaultScreen({ onLocked }: { onLocked: () => void }) {
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
     let alive = true;
     void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(async ([tab]) => {
-      const origin = httpOrigin(tab?.url);
-      if (!origin) return;
-      const r = await call('items.forOrigin', { origin });
+      if (!tab?.url || !httpOrigin(tab.url)) return;
+      const r = await call('items.forOrigin', { origin: tab.url });
       if (alive && r.ok) setSiteIds(new Set(r.data.items.filter((i) => i.type === 'login').map((i) => i.id)));
     }).catch(() => {});
     return () => { alive = false; };

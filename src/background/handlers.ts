@@ -1,5 +1,5 @@
 import { contentKey } from '@core/portability/dedupe';
-import type { RpcHandlers, SenderContext } from '@/lib/rpc';
+import type { FrameContext, RpcHandlers, SenderContext } from '@/lib/rpc';
 import type { VaultStore } from '@core/vault/types';
 import { profileValues, PROFILE_TYPES } from '@core/vault/profile';
 import { uriMatchesOrigin, b64DecodedLength, baseDomain, itemOtp, siteNeverFill } from '@core/vault/store';
@@ -9,19 +9,20 @@ import { parseOtpauth } from '@core/totp';
 import { foldSearch, parseTags } from '@core/models/tag';
 import { generate } from '@core/generator';
 import type { VaultItem, PasskeyRecord } from '@core/models/item';
-import { createCredential, getAssertion, resolveRpId, isDeclined } from '@/content/passkey/webauthn';
+import { createCredential, getAssertion, resolveRpId, isDeclined, PasskeyError } from '@/content/passkey/webauthn';
 import type { CreationOptionsJSON, RequestOptionsJSON } from '@/content/passkey/messages';
 import { toB64url, fromB64url } from '@/content/passkey/b64url';
 import type { ConsentRequest, ConsentResult } from '@/lib/consent';
 import { loadSettings, mergeSettings, saveSettings } from './settingsStore';
 import { createSyncService, type SyncService, type SyncClientLike } from './sync';
-import { requestConsent } from './consent';
+import { cancelConsent, requestConsent } from './consent';
 import { createThrottle, type Throttle } from './throttle';
 import { createClipboardClearer, type ClipboardClearer } from './lifecycle';
 import { clearClipboardViaOffscreen } from './clipboard';
 import type { Kv } from './kv';
 import { encryptShare, buildShareablePayload } from '@core/share';
 import { SYNC_CREDS_KEY } from './sync';
+import { loginField } from '@core/models/login';
 import { MAX_PUSH_CHARS, pushBody } from '@core/sync/client';
 import { createAccount } from './account';
 import { cryptoEngine } from '@core/crypto/engine';
@@ -184,15 +185,17 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
   const requireItemForSender = async (id: string, ctx: SenderContext): Promise<void> => {
     if (ctx.kind !== 'content') return;
     const item = await store.getItem(id);
-    if (!item || !item.uris.some((u) => uriMatchesOrigin(u, ctx.origin)) || (await neverFillFor(ctx))) {
+    if (!item || !item.uris.some((u) => uriMatchesOrigin(u, ctx.url ?? ctx.origin)) || (await neverFillFor(ctx))) {
       throw new Error('not authorized');
     }
   };
 
   // ---- save/update prompt state (per tab, in memory only, never persisted) ----
-  type PendingCred = { origin: string; username: string; password: string; at: number };
+  type PendingCred = { origin: string; url: string; username: string; password: string; at: number };
   const PENDING_TTL_MS = 2 * 60_000;
   const pendingCreds = new Map<number, PendingCred>();
+  /** user name typed on the step before the password page, per tab */
+  const typedUsers = new Map<number, { origin: string; username: string; at: number }>();
   const pendingFor = (ctx: SenderContext): PendingCred | null => {
     if (ctx.kind !== 'content' || ctx.tabId === undefined) return null;
     const p = pendingCreds.get(ctx.tabId);
@@ -202,19 +205,22 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
   const sameSite = (a: string, b: string): boolean => {
     try { return baseDomain(new URL(a).hostname) === baseDomain(new URL(b).hostname); } catch { return false; }
   };
-  const fieldOf = (it: VaultItem, name: string) =>
-    it.sections.flatMap((s) => s.fields).find((f) => f.id === name || f.label.toLowerCase() === name);
   /** Decide new / update / none by comparing against logins already saved for the staged origin. */
   const resolveCred = async (p: PendingCred): Promise<{ action: 'new' | 'update' | 'none'; item?: VaultItem }> => {
     const want = p.username.trim().toLowerCase();
-    for (const m of await store.itemsForOrigin(p.origin)) {
-      if (m.type !== 'login') continue;
-      const it = await store.getItem(m.id);
-      if (!it) continue;
-      if ((fieldOf(it, 'username')?.value ?? '').trim().toLowerCase() !== want) continue;
-      return fieldOf(it, 'password')?.value === p.password ? { action: 'none' } : { action: 'update', item: it };
+    const logins: VaultItem[] = [];
+    for (const m of await store.itemsForOrigin(p.url)) {
+      const it = m.type === 'login' ? await store.getItem(m.id) : null;
+      if (it) logins.push(it);
     }
-    return { action: 'new' };
+    const has = (it: VaultItem) => loginField(it, 'password')?.value === p.password;
+    // no user name on the page (password-only step, change form): a known password needs no question,
+    // and with one login on the site there is no doubt whose password it is
+    if (!want && logins.some(has)) return { action: 'none' };
+    const item = logins.find((it) => (loginField(it, 'username')?.value ?? '').trim().toLowerCase() === want)
+      ?? (!want && logins.length === 1 ? logins[0] : undefined);
+    if (!item) return { action: 'new' };
+    return has(item) ? { action: 'none' } : { action: 'update', item };
   };
 
   const requireSecureContent = (ctx: SenderContext): void => {
@@ -227,11 +233,27 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
   const originFor = (ctx: SenderContext, payloadOrigin: string): string =>
     ctx.kind === 'content' ? ctx.origin : payloadOrigin;
 
-  /** mediation 'silent' means no UI is allowed, so no consent can be shown: decline. */
-  const needsSilentDecline = (options: unknown): boolean => {
-    const m = (options as { mediation?: unknown } | null)?.mediation;
-    return m === 'silent';
+  /**
+   * 'silent' allows no UI at all; 'conditional' (autofill on page load, automatic upgrade to a passkey) comes
+   * without a click, and a window must never pop up by itself: the browser's own handling takes both.
+   */
+  const withoutClick = (options: unknown): boolean =>
+    ['silent', 'conditional'].includes((options as { mediation?: unknown } | null)?.mediation as string);
+
+  /** Embedded in another site? A sub-frame that did not say so counts as embedded. */
+  const frameOf = (ctx: SenderContext, frame: unknown): FrameContext => {
+    if (ctx.kind !== 'content' || !ctx.frameId) return { crossOrigin: false };
+    const f = frame as Partial<FrameContext> | undefined;
+    if (f?.crossOrigin === false) return { crossOrigin: false };
+    return typeof f?.topOrigin === 'string' ? { crossOrigin: true, topOrigin: f.topOrigin } : { crossOrigin: true };
   };
+  /** What the consent window needs to know about the page's request. */
+  const askedBy = (ctx: SenderContext, frame: FrameContext, requestId: unknown): Pick<ConsentRequest, 'embeddedIn' | 'requestId'> => ({
+    ...(frame.crossOrigin ? { embeddedIn: frame.topOrigin ?? '' } : {}),
+    ...(typeof requestId === 'string' ? { requestId: requestKey(ctx, requestId) } : {}),
+  });
+  const requestKey = (ctx: SenderContext, requestId: string): string =>
+    ctx.kind === 'content' ? `${ctx.tabId}:${ctx.frameId}:${requestId.slice(0, 64)}` : requestId;
 
   /**
    * M3: UV must reflect a REAL master-password re-check. The consent window sends the typed
@@ -706,22 +728,37 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
 
     'items.forOrigin': async ({ origin }, ctx) => {
       const o = originFor(ctx, origin);
-      if (siteNeverFill(o, (await settingsIo.load()).neverFillSites)) return { items: [] };
-      return { items: await store.itemsForOrigin(o) };
+      const s = await settingsIo.load();
+      if (siteNeverFill(o, s.neverFillSites)) return { items: [] };
+      if (ctx.kind !== 'content') return { items: await store.itemsForOrigin(o) };
+      return { items: await store.itemsForOrigin(ctx.url ?? o), inlineMenu: s.inlineMenu, submit: s.autofillSubmit };
     },
 
     'secret.reveal': async ({ id, fieldId }, ctx) => {
       await requireItemForSender(id, ctx);
       deps.onActivity?.(); // also a fill picked on a page
+      // pages do not know the fields of an item (imported ones have random ids): they ask by meaning
+      if (ctx.kind === 'content') {
+        const item = fieldId === 'username' || fieldId === 'password' ? await store.getItem(id) : null;
+        return { value: (item && loginField(item, fieldId as 'username' | 'password')?.value) ?? null };
+      }
       return { value: await store.revealSecret(id, fieldId) };
     },
 
     'credentials.stage': async ({ username, password }, ctx) => {
       if (ctx.kind !== 'content' || ctx.tabId === undefined) throw new Error('not authorized');
-      if (typeof password !== 'string' || !password || password.length > 1024) throw new Error('invalid');
+      if (typeof password !== 'string' || password.length > 1024) throw new Error('invalid');
       if (await neverFillFor(ctx)) throw new Error('not authorized'); // no save prompt, password not held
-      const user = typeof username === 'string' ? username.slice(0, 512) : '';
-      pendingCreds.set(ctx.tabId, { origin: ctx.origin, username: user, password, at: Date.now() });
+      let user = typeof username === 'string' ? username.slice(0, 512) : '';
+      const at = Date.now();
+      if (!password) {
+        if (!user) throw new Error('invalid');
+        typedUsers.set(ctx.tabId, { origin: ctx.origin, username: user, at });
+        return { ok: true };
+      }
+      const typed = typedUsers.get(ctx.tabId);
+      if (!user && typed && at - typed.at < PENDING_TTL_MS && sameSite(typed.origin, ctx.origin)) user = typed.username;
+      pendingCreds.set(ctx.tabId, { origin: ctx.origin, url: ctx.url ?? ctx.origin, username: user, password, at });
       return { ok: true };
     },
 
@@ -744,8 +781,9 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       if (r.action === 'none') return { saved: 'none' as const };
       if (r.action === 'update' && r.item) {
         await store.updateItem(r.item.id, (it) => {
-          const f = fieldOf(it, 'password');
+          const f = loginField(it, 'password');
           if (f) f.value = p.password;
+          else (it.sections[0] ?? it.sections[it.sections.push({ id: 'main', fields: [] }) - 1]!).fields.push({ id: 'password', label: 'Password', kind: 'password', value: p.password, concealed: true });
           return it;
         });
         sync.schedule();
@@ -767,9 +805,11 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
     // Card/identity values are not origin-bound, so content senders get them only on secure origins.
     'fill.profiles': async (_req, ctx) => {
       requireSecureContent(ctx);
-      if (await neverFillFor(ctx)) return { items: [] };
+      const { inlineMenu } = await settingsIo.load();
+      if (await neverFillFor(ctx)) return { items: [], inlineMenu };
       const metas = await store.listItems({});
       return {
+        inlineMenu,
         items: metas
           .filter((m) => (m.type === 'creditCard' || m.type === 'identity') && !m.archived)
           .map((m) => ({ id: m.id, title: m.title, type: m.type as 'creditCard' | 'identity', ...(m.subtitle ? { subtitle: m.subtitle } : {}) })),
@@ -826,18 +866,26 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       return { ok: true };
     },
 
-    'passkey.create': async ({ origin: payloadOrigin, options }, ctx) => {
-      if (needsSilentDecline(options)) return { ok: false, error: 'declined' };
+    'passkey.cancel': async ({ requestId }, ctx) => {
+      if (typeof requestId === 'string') cancelConsent(requestKey(ctx, requestId));
+      return { ok: true };
+    },
+
+    'passkey.create': async ({ origin: payloadOrigin, options, frame: reported, requestId }, ctx) => {
+      if (withoutClick(options)) return { ok: false, error: 'declined' };
+      const frame = frameOf(ctx, reported);
+      const by = askedBy(ctx, frame, requestId);
       try {
         const origin = originFor(ctx, payloadOrigin);
         const opts = options as CreationOptionsJSON;
         const rpId = resolveRpId(opts.rp.id, origin);
         const wasLocked = store.state().state !== 'unlocked';
-        if (wasLocked && !(await unlockViaConsent({ kind: 'create', rpId, origin, accountLabel: opts.user?.name || opts.user?.displayName || undefined }))) {
+        if (wasLocked && !(await unlockViaConsent({ ...by, kind: 'create', rpId, origin, accountLabel: opts.user?.name || opts.user?.displayName || undefined }))) {
           return { ok: false, error: 'declined' };
         }
         const consent = wasLocked ? preApproved : await askConsent(
           stripUndefined<ConsentRequest>({
+            ...by,
             id: crypto.randomUUID(),
             kind: 'create',
             rpId,
@@ -854,6 +902,7 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         const existing = opts.excludeCredentials?.length ? await existingPasskeyIds(rpId) : [];
         const res = await createCredential(opts, origin, {
           uv: realVerified,
+          frame,
           existingCredentialIds: existing,
         });
         const record: PasskeyRecord = { ...res.record, privateKey: toB64url(res.privateKeyPkcs8) };
@@ -873,6 +922,8 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
         return { ok: true, credential: res.credential };
       } catch (e) {
         // L2: fixed error set only; no internal text reaches the page.
+        // InvalidStateError tells the site "already registered" (the user has just agreed to the request).
+        if (e instanceof PasskeyError && e.code === 'InvalidStateError') return { ok: false, error: 'InvalidStateError' };
         return { ok: false, error: isDeclined(e) ? 'declined' : 'error' };
       }
     },
@@ -927,41 +978,46 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
       return { purged: trashed.length };
     },
 
-    'passkey.get': async ({ origin: payloadOrigin, options }, ctx) => {
-      if (needsSilentDecline(options)) return { ok: false, error: 'declined' };
+    'passkey.get': async ({ origin: payloadOrigin, options, frame: reported, requestId }, ctx) => {
+      if (withoutClick(options)) return { ok: false, error: 'declined' };
+      const frame = frameOf(ctx, reported);
+      const by = askedBy(ctx, frame, requestId);
       const wasLocked = store.state().state !== 'unlocked';
-      // autofill-style (conditional) requests fire on page load: never pop a window for those
-      if (wasLocked && (options as { mediation?: unknown } | null)?.mediation === 'conditional') return { ok: false, error: 'declined' };
       try {
         const origin = originFor(ctx, payloadOrigin);
         const opts = options as RequestOptionsJSON;
         const rpId = resolveRpId(opts.rpId, origin);
-        if (wasLocked && !(await unlockViaConsent({ kind: 'get', rpId, origin }))) return { ok: false, error: 'declined' };
+        if (wasLocked && !(await unlockViaConsent({ ...by, kind: 'get', rpId, origin }))) return { ok: false, error: 'declined' };
         const allow = new Set((opts.allowCredentials ?? []).map((c) => c.id));
-        const metas = await store.itemsForOrigin(origin);
-        let chosen: VaultItem | null = null;
-        for (const m of metas) {
-          if (m.type !== 'passkey') continue;
-          const full = await store.getItem(m.id);
+        // A passkey belongs to its rpId, not to the host it was made on (resolveRpId checked that this page may use it).
+        const found: VaultItem[] = [];
+        for (const m of await store.listItems({ type: 'passkey' })) {
+          const full = m.archived ? null : await store.getItem(m.id);
           const pk = full?.passkey;
           if (!full || !pk || pk.rpId !== rpId) continue;
           if (allow.size > 0 && !allow.has(pk.credentialId)) continue;
-          if (!chosen || full.updatedAt > chosen.updatedAt) chosen = full;
+          found.push(full);
         }
-        const rec = chosen?.passkey;
+        found.sort((a, b) => b.updatedAt - a.updatedAt);
+        let chosen = found[0];
         // Nothing to offer: decline without a prompt so the page falls back to its native authenticator.
-        if (!chosen || !rec) return { ok: false, error: 'declined' };
-        const consent = wasLocked ? preApproved : await askConsent(
+        if (!chosen?.passkey) return { ok: false, error: 'declined' };
+        // the unlock window could not list accounts yet: with several, ask which one
+        const consent = wasLocked && found.length === 1 ? preApproved : await askConsent(
           stripUndefined<ConsentRequest>({
+            ...by,
+            ...(found.length > 1 ? { accounts: found.map((i) => ({ id: i.id, label: i.passkey!.userName || i.title })) } : {}),
             id: crypto.randomUUID(),
             kind: 'get',
             rpId,
             origin,
-            accountLabel: rec.userName || chosen.title,
-            userVerification: opts.userVerification,
+            accountLabel: chosen.passkey.userName || chosen.title,
+            userVerification: wasLocked ? undefined : opts.userVerification,
           }),
         );
         if (!consent.approved) return { ok: false, error: 'declined' };
+        chosen = found.find((i) => i.id === consent.accountId) ?? chosen;
+        const rec = chosen.passkey!;
         const realVerified = wasLocked || (await verifyConsent(consent));
         if (opts.userVerification === 'required' && !realVerified) return { ok: false, error: 'declined' };
         const pkBytes = fromB64url(rec.privateKey);
@@ -971,9 +1027,9 @@ export function createHandlers(deps: HandlerDeps): RpcHandlers {
             opts, origin,
             {
               credentialId: rec.credentialId, rpId: rec.rpId,
-              userHandle: rec.userHandle, signCount: rec.signCount, privateKeyPkcs8: pkBytes,
+              userHandle: rec.userHandle, signCount: rec.signCount, backedUp: rec.backedUp, privateKeyPkcs8: pkBytes,
             },
-            { uv: realVerified },
+            { uv: realVerified, frame },
           );
         } finally {
           pkBytes.fill(0);

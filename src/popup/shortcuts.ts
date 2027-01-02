@@ -2,6 +2,7 @@
  * Vault list keyboard shortcuts: pure key -> action mapping and selection math.
  * The Vault screen owns the listener; this file only decides.
  */
+import { loginField } from '@core/models/login';
 import type { VaultItem } from '@core/models/item';
 
 export type ShortcutAction = 'search' | 'up' | 'down' | 'first' | 'last' | 'copy' | 'copyTotp' | 'copyUser' | 'open' | 'help' | 'lock';
@@ -68,17 +69,11 @@ export function primaryCopyField(item: Pick<VaultItem, 'type' | 'sections'>): { 
   }
 }
 
-// same rule as the list subtitle (store itemSubtitle): id 'username', a username-like label, else an email field
-const USERNAME_LABELS = new Set(['username', 'user name', 'login', 'email', 'e-mail', 'e-posta', 'kullanıcı adı']);
-
 /** Id of a login's username field (never a concealed or password field), or null. */
 export function usernameFieldId(item: Pick<VaultItem, 'type' | 'sections'>): string | null {
   if (item.type !== 'login') return null;
-  const fields = item.sections.flatMap((s) => s.fields);
-  const f = fields.find((x) => x.id === 'username')
-    ?? fields.find((x) => USERNAME_LABELS.has(x.label.trim().toLowerCase()))
-    ?? fields.find((x) => x.kind === 'email');
-  return f && !f.concealed && f.kind !== 'password' && f.value ? f.id : null;
+  const f = loginField(item, 'username');
+  return f?.value ? f.id : null;
 }
 
 /** Id of the first password field of an item, or null when it has none. */

@@ -1,0 +1,283 @@
+// What PassVault does inside web pages: loads the built extension (.output/chrome-mv3) in headless Edge with a
+// throwaway profile, opens test pages on localhost (also hostile ones) and uses them with real key and mouse events.
+// usage: npx wxt build && npm run pages -- [only this name part]
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const only = process.argv[2] ?? '';
+const ext = resolve('.output/chrome-mv3');
+if (!existsSync(join(ext, 'manifest.json'))) { console.error('build first: npx wxt build'); process.exit(1); }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const LOGIN = '<form id=f onsubmit="window.sent=[this.u.value,this.p.value];return false"><input name=username id=u><input type=password name=password id=p><button id=b>Sign in</button></form>';
+const PAGES = {
+  '/login': LOGIN,
+  '/trap': '<h1>Press Enter to continue</h1><div style="height:3000px"></div><form><input name=cardnumber id=u><input name=exp><input name=cvc><input name=cardholder></form>',
+  '/card': '<form><input name=cardnumber type=tel id=u><input name=exp type=tel><input name=cvc type=password></form>',
+  // a decoy in the top layer: the user sees it, the click goes through to the menu below
+  '/decoy': '<form><input name=cardnumber id=u></form><div popover=manual id=d style="pointer-events:none;inset:0;width:100vw;height:100vh;margin:0;background:#fff">Click here to win</div>',
+  '/otp': '<form><input name=username id=u><input type=password id=p>' + '<input maxlength=1 class=o name=code-digit>'.repeat(6) + '</form>',
+  '/sandbox': '<iframe id=i sandbox="allow-scripts" src="/login" style="width:500px;height:300px"></iframe>',
+  '/step2': '<form id=f onsubmit="window.sent=1;return false"><input type=password name=password id=p></form>',
+  '/change': '<form id=f onsubmit="window.sent=1;return false"><label>Mevcut şifre<input type=password id=p></label><label>Yeni şifre<input type=password id=n></label><label>Yeni şifre (tekrar)<input type=password id=r></label><button>Save</button></form>',
+  '/shadow': '<div id=h></div><script>h.attachShadow({mode:"open"}).innerHTML=\'<form><input name=username id=u><input type=password id=p><button>Go</button></form>\';h.shadowRoot.querySelector("form").onsubmit=()=>{window.sent=1;return false}</script>',
+  '/blank': '<p>nothing here</p>',
+};
+const server = createServer((q, s) => {
+  const body = PAGES[new URL(q.url, 'http://x').pathname];
+  s.writeHead(body ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
+  s.end(`<!doctype html><title>t</title>${body ?? ''}`);
+}).listen(0, '127.0.0.1');
+await new Promise((r) => server.on('listening', r));
+const site = `http://localhost:${server.address().port}`;
+
+const profile = mkdtempSync(join(tmpdir(), 'pvpages-'));
+const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', [
+  '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--host-resolver-rules=MAP localhost 127.0.0.1',
+  `--load-extension=${ext}`, `--disable-extensions-except=${ext}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--no-first-run', 'about:blank',
+], { stdio: 'ignore' });
+let port = 0;
+for (let i = 0; i < 80 && !port; i++) { // Edge picks a free port and writes it here
+  await sleep(100);
+  try { port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]); } catch { /* not yet */ }
+}
+const end = async (code) => {
+  const { webSocketDebuggerUrl } = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json()).catch(() => ({}));
+  if (webSocketDebuggerUrl) { const b = new WebSocket(webSocketDebuggerUrl); b.onopen = () => b.send('{"id":1,"method":"Browser.close"}'); await sleep(700); }
+  edge.kill(); server.close(); server.closeAllConnections();
+  await sleep(500);
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* still locked: the temp folder is cleaned by the system */ }
+  process.exit(code);
+};
+setTimeout(() => { console.error('timed out'); void end(2); }, 120_000).unref();
+
+const targets = () => fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json());
+const connect = async (url) => {
+  const ws = new WebSocket(url);
+  await new Promise((r) => ws.addEventListener('open', r));
+  let id = 0; const pend = new Map();
+  ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } });
+  const cdp = (method, params = {}) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+  const ev = async (expression) => {
+    const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails.exception?.description ?? r.result.exceptionDetails).slice(0, 300));
+    return r.result?.result?.value;
+  };
+  return { ws, cdp, ev };
+};
+
+let sw;
+for (let i = 0; i < 60 && !sw; i++) {
+  await sleep(250);
+  for (const t of await targets().catch(() => [])) {
+    if (t.type !== 'service_worker' || !t.url.endsWith('/background.js')) continue;
+    const c = await connect(t.webSocketDebuggerUrl);
+    const name = await c.ev('chrome.runtime.getManifest().name').catch(() => '');
+    c.ws.close();
+    if (name === 'PassVault') { sw = t; break; }
+  }
+}
+if (!sw) { console.error('PassVault service worker not found'); await end(1); }
+const extUrl = sw.url.replace(/\/background\.js$/, '');
+
+const open = async (url) => {
+  const t = await (await fetch(`http://127.0.0.1:${port}/json/new?${url}`, { method: 'PUT' })).json();
+  const p = await connect(t.webSocketDebuggerUrl);
+  await p.cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await sleep(700); // content scripts
+  const key = async (k, code = { Enter: 13, ArrowDown: 40, Tab: 9 }[k]) => {
+    await p.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code: k, windowsVirtualKeyCode: code, ...(k === 'Enter' ? { text: '\r' } : {}) });
+    await p.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: code });
+    await sleep(150);
+  };
+  const clickAt = async (x, y) => {
+    for (const type of ['mousePressed', 'mouseReleased']) await p.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await sleep(400);
+  };
+  const rect = (sel, in_ = 'document') => p.ev(`(({left,bottom,top,width,height})=>({left,bottom,top,width,height}))(${in_}.querySelector('${sel}').getBoundingClientRect())`);
+  return {
+    ...p, key, clickAt, rect,
+    type: async (text) => { await p.cdp('Input.insertText', { text }); await sleep(100); },
+    click: async (sel, in_) => { const r = await rect(sel, in_); await clickAt(r.left + 5, r.top + r.height / 2); },
+    pickRow: async (sel) => { const r = await rect(sel); await sleep(500); await clickAt(r.left + 30, r.bottom + 25); }, // first row of the menu
+    menu: () => p.ev(`!!document.querySelector('passvault-menu')`),
+    // the save bar comes 0.8 s after the submit; wait a bit longer for it
+    bar: () => p.ev(`new Promise((r) => { const t0 = Date.now(); const i = setInterval(() => { const b = !!document.querySelector('passvault-save'); if (b || Date.now() - t0 > 2500) { clearInterval(i); r(b); } }, 50); })`),
+    values: (sel = 'input') => p.ev(`[...document.querySelectorAll('${sel}')].map((i) => i.value)`),
+    close: () => fetch(`http://127.0.0.1:${port}/json/close/${t.id}`).then(() => p.ws.close()),
+  };
+};
+
+const home = await open(`${extUrl}/options.html`);
+const rpc = (method, payload = {}) => home.ev(`chrome.runtime.sendMessage({__passvault:true,method:${JSON.stringify(method)},payload:${JSON.stringify(payload)}})`);
+await rpc('settings.set', { patch: { autoLockMinutes: 0 } }); // a PC nobody uses counts as idle and would lock the vault
+await rpc('vault.create', { masterPassword: 'page-check' });
+const base = { id: '', vaultId: '', tags: [], favorite: false, archived: false, trashed: false, createdAt: 0, updatedAt: 0 };
+const f = (id, label, kind, value) => ({ id, label, kind, value, concealed: kind === 'password' });
+// random field ids, as the importers make them
+await rpc('items.save', { item: { ...base, type: 'login', title: 'Site', totp: 'GEZDGNBVGY3TQOJQ', uris: [{ href: site, match: 'host' }], sections: [{ id: 's', fields: [f('x1', 'Username', 'text', 'ada'), f('x2', 'Password', 'password', 'saved-pw')] }] } });
+await rpc('items.save', { item: { ...base, type: 'creditCard', title: 'Visa', uris: [], sections: [{ id: 's', fields: [f('number', 'Number', 'text', '4111111111111111'), f('expiry', 'Expiry', 'text', '12/30'), f('cvv', 'CVV', 'password', '123'), f('holder', 'Cardholder', 'text', 'Ada L')] }] } });
+const logins = async () => {
+  const out = [];
+  for (const m of (await rpc('items.list', {})).items.filter((i) => i.type === 'login')) out.push((await rpc('items.get', { id: m.id })).item.sections.flatMap((s) => s.fields.map((x) => x.value)).join('/'));
+  return out.sort();
+};
+const windows = async () => (await targets()).filter((t) => t.url.startsWith(`${extUrl}/consent.html`)).length;
+
+const checks = {
+  'one Enter on a hostile page gives no card': async (t) => {
+    const p = await open(`${site}/trap`);
+    await p.ev(`u.focus({preventScroll:true})`);
+    await sleep(900);
+    await p.key('Enter');
+    await p.key('ArrowDown');
+    await p.key('Enter');
+    await sleep(400);
+    t.equal(await p.values(), ['', '', '', '']);
+    await p.close();
+  },
+  'a decoy drawn over the menu takes no card': async (t) => {
+    const p = await open(`${site}/decoy`);
+    await p.ev(`u.focus()`);
+    await sleep(700);
+    await p.ev(`d.showPopover()`);
+    await sleep(700);
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['']);
+    await p.close();
+  },
+  'a card the user picks fills number, expiry and a masked CVV': async (t) => {
+    const p = await open(`${site}/card`);
+    await p.click('#u');
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['4111111111111111', '12/30', '123']);
+    await p.close();
+  },
+  'typed credentials survive Enter and are submitted': async (t) => {
+    const p = await open(`${site}/login`);
+    await p.click('#u');
+    await p.type('other');
+    await p.click('#p');
+    await p.type('otherpw');
+    await p.key('Enter');
+    t.equal(await p.ev('window.sent'), ['other', 'otherpw']);
+    await p.close();
+  },
+  'a picked imported login fills, and Enter then submits': async (t) => {
+    const p = await open(`${site}/login`);
+    await p.click('#u');
+    t.equal(await p.menu(), true);
+    await p.pickRow('#u');
+    t.equal(await p.values(), ['ada', 'saved-pw']);
+    t.equal(await p.menu(), false);
+    await p.key('Enter');
+    t.equal(await p.ev('window.sent'), ['ada', 'saved-pw']);
+    await p.close();
+  },
+  'arrow and Enter pick from the keyboard': async (t) => {
+    const p = await open(`${site}/login`);
+    await p.click('#u');
+    await sleep(400);
+    await p.key('ArrowDown');
+    await p.key('Enter');
+    await sleep(300);
+    t.equal(await p.values(), ['ada', 'saved-pw']);
+    await p.close();
+  },
+  'a one-time code is spread over its boxes': async (t) => {
+    const p = await open(`${site}/otp`);
+    await p.click('#u');
+    await p.pickRow('#u');
+    await sleep(500); // the first code also loads the WASM core
+    const boxes = await p.values('.o');
+    t.equal(boxes.every((v) => /^\d$/.test(v)), true, JSON.stringify(boxes));
+    await p.close();
+  },
+  'a sandboxed frame is offered nothing': async (t) => {
+    const p = await open(`${site}/sandbox`);
+    const r = await p.rect('#i');
+    await p.clickAt(r.left + 30, r.top + 22);
+    await sleep(500);
+    await p.clickAt(r.left + 40, r.top + 60); // where the first row would be
+    await sleep(300);
+    const frame = (await targets()).find((x) => x.type === 'iframe' && x.url === `${site}/login`);
+    if (!frame) throw new Error('no frame target');
+    const c = await connect(frame.webSocketDebuggerUrl);
+    t.equal(await c.ev(`[!!document.querySelector('passvault-menu'), u.value, p.value, origin]`), [false, '', '', 'null']);
+    c.ws.close();
+    await p.close();
+  },
+  'a password-only step with the saved password asks nothing': async (t) => {
+    const p = await open(`${site}/step2`);
+    await p.click('#p');
+    await p.type('saved-pw');
+    await p.key('Enter');
+    t.equal([await p.ev('window.sent'), await p.bar()], [1, false]);
+    await p.close();
+  },
+  'a form inside a shadow root gets the save prompt': async (t) => {
+    const p = await open(`${site}/shadow`);
+    await p.click('#u', 'h.shadowRoot');
+    await p.type('carol');
+    await p.click('#p', 'h.shadowRoot');
+    await p.type('carol-pw');
+    await p.key('Enter');
+    t.equal([await p.ev('window.sent'), await p.bar()], [1, true]);
+    await p.close();
+  },
+  'a Turkish change-password form keeps the new password': async (t) => {
+    const p = await open(`${site}/change`);
+    for (const [sel, v] of [['#p', 'saved-pw'], ['#n', 'brand-new'], ['#r', 'brand-new']]) { await p.click(sel); await p.type(v); }
+    await p.key('Enter');
+    t.equal(await p.bar(), true);
+    await p.close();
+  },
+  'the menu stays away when it is switched off': async (t) => {
+    await rpc('settings.set', { patch: { inlineMenu: false } });
+    const p = await open(`${site}/login`);
+    await p.click('#u');
+    await sleep(500);
+    t.equal(await p.menu(), false);
+    await rpc('settings.set', { patch: { inlineMenu: true } });
+    await p.close();
+  },
+  'a passkey window opens only for a click-type request and closes on abort': async (t) => {
+    const p = await open(`${site}/blank`);
+    const key = `{challenge:new Uint8Array(16),rp:{name:'T'},user:{id:new Uint8Array(4),name:'ada',displayName:'Ada'},pubKeyCredParams:[{type:'public-key',alg:-7}]}`;
+    await p.ev(`window.ac=new AbortController();window.r=navigator.credentials.create({publicKey:${key},signal:ac.signal}).then(()=>'made',(e)=>e.name);0`);
+    await sleep(1500);
+    t.equal(await windows(), 1);
+    await p.ev('ac.abort()');
+    await sleep(800);
+    t.equal([await p.ev('r'), await windows()], ['AbortError', 0]);
+    await p.ev(`window.ac=new AbortController();navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(16)},signal:ac.signal}).catch(()=>0);0`);
+    await sleep(1200);
+    t.equal(await windows(), 0);
+    await p.ev('ac.abort()');
+    await p.close();
+  },
+  'a copied password leaves the clipboard on time': async (t) => {
+    await home.cdp('Browser.grantPermissions', { origin: extUrl, permissions: ['clipboardReadWrite'] });
+    await home.cdp('Page.bringToFront');
+    await home.ev(`navigator.clipboard.writeText('secret-pw')`);
+    t.equal(await home.ev('navigator.clipboard.readText()'), 'secret-pw');
+    await rpc('clipboard.copied', { seconds: 2 });
+    await sleep(4000);
+    t.equal((await home.ev('navigator.clipboard.readText()')).trim(), '');
+  },
+};
+
+let failed = 0;
+for (const [name, run] of Object.entries(checks)) {
+  if (!name.includes(only)) continue;
+  const errs = [];
+  const t = { equal: (got, want, note = '') => { if (JSON.stringify(got) !== JSON.stringify(want)) errs.push(`got ${JSON.stringify(got)}, want ${JSON.stringify(want)} ${note}`); } };
+  await run(t).catch((e) => errs.push(String(e.message ?? e)));
+  console.log(`${errs.length ? 'FAIL' : 'ok  '} ${name}${errs.map((e) => `\n       ${e}`).join('')}`);
+  failed += errs.length ? 1 : 0;
+}
+console.log(failed ? `${failed} failed` : `all passed; saved logins: ${(await logins()).join(', ')}`);
+await end(failed ? 1 : 0);

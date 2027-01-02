@@ -19,6 +19,8 @@ export interface CreationOptionsJSON {
   attestation?: string;
   timeout?: number;
   extensions?: Record<string, unknown>;
+  /** 'conditional': the site upgrades to a passkey on its own, without a click */
+  mediation?: string;
 }
 
 export interface RequestOptionsJSON {
@@ -72,6 +74,12 @@ export type PasskeyReply =
   | { source: typeof MSG_SOURCE_BRIDGE; dir: 'res'; nonce: string; ok: true; kind: 'create'; result: RegistrationResultJSON }
   | { source: typeof MSG_SOURCE_BRIDGE; dir: 'res'; nonce: string; ok: true; kind: 'get'; result: AssertionResultJSON }
   | { source: typeof MSG_SOURCE_BRIDGE; dir: 'res'; nonce: string; ok: false; declined: boolean; error?: string };
+
+/** The page aborted the request with this nonce. */
+export function isCancel(d: unknown): d is { source: typeof MSG_SOURCE_MAIN; dir: 'cancel'; nonce: string } {
+  const o = d as { source?: unknown; dir?: unknown; nonce?: unknown } | null;
+  return !!o && typeof o === 'object' && o.source === MSG_SOURCE_MAIN && o.dir === 'cancel' && typeof o.nonce === 'string';
+}
 
 export function isRequest(d: unknown): d is PasskeyRequest {
   const o = d as Partial<PasskeyRequest> | null;
